@@ -278,7 +278,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M_mach_wait_until_trap: {
       const uint64_t now = commpage::absolute_time();
       if (a[0] > now) {
-        uint64_t ns = (a[0] - now) * commpage::kTimebaseNumer / commpage::kTimebaseDenom;
+        uint64_t ns = commpage::ticks_to_ns_saturating(a[0] - now);
         struct timespec ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
         threads::BlockingGuard bg;
         nanosleep(&ts, nullptr);
