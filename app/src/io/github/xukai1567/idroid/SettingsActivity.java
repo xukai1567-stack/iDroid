@@ -3156,7 +3156,7 @@ public final class SettingsActivity extends Activity {
         } catch (android.content.ActivityNotFoundException e) {
             collecting = false;
             if (logsDetail != null) {
-                logsDetail.setText(R.string.logs_failed, e.getMessage());
+                logsDetail.setText(getString(R.string.logs_failed, e.getMessage()));
                 logsDetail.setTextColor(RED);
             }
         }
@@ -3168,7 +3168,7 @@ public final class SettingsActivity extends Activity {
         if (uri == null) {
             collecting = false;
             if (logsDetail != null) {
-                logsDetail.setText(R.string.logs_failed, "no destination");
+                logsDetail.setText(getString(R.string.logs_failed, "no destination"));
                 logsDetail.setTextColor(RED);
             }
             return;

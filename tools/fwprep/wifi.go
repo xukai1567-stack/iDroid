@@ -29,9 +29,9 @@ func wifiCmd(args []string) error {
 	return syncWifiService(*root, !*remove)
 }
 
-// allZero says whether b is non-empty and every byte of it is zero: a file an
+// allZeroNonEmpty says whether b is non-empty and every byte of it is zero: a file an
 // interrupted write (or a bad copy of the Data volume) left with no content.
-func allZero(b []byte) bool {
+func allZeroNonEmpty(b []byte) bool {
 	if len(b) == 0 {
 		return false
 	}
@@ -58,7 +58,7 @@ func syncWifiService(root string, enable bool) error {
 	}
 	doc := map[string]any{}
 	if _, err := plist.Unmarshal(raw, &doc); err != nil {
-		if allZero(raw) {
+		if allZeroNonEmpty(raw) {
 			// iOS cannot read it either, and it holds nothing to keep: set it
 			// aside so the system writes its defaults again, instead of
 			// failing this refresh on every boot.
