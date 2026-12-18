@@ -94,6 +94,7 @@ EXPECTED_HOST_ORDER = [
     "workqueue_pending",
     "sandboxtest",
     "qosnicetest",
+    "keventactivetest",
     "workqtest",
     "locktest",
 ]
