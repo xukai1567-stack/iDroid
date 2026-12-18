@@ -583,6 +583,13 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
         pthread_mutex_unlock(&state->lock);
         [previous release];
         if (!active) break;
+        int64_t ts;
+        memcpy(&ts, buf, sizeof(ts));
+        if (!first) {
+          first = ts;
+          base = CMClockGetTime(CMClockGetHostTimeClock());
+        }
+        CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
         NSDictionary *limits = captureLimits;
         if (tag == 0) {
           if (cameraEncoderStarting()) {
@@ -610,13 +617,6 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
             CVPixelBufferRelease(pixel);
             continue;
           }
-          int64_t ts;
-          memcpy(&ts, buf, sizeof(ts));
-          if (!first) {
-            first = ts;
-            base = CMClockGetTime(CMClockGetHostTimeClock());
-          }
-          CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
           CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey,
                                 kCVImageBufferYCbCrMatrix_ITU_R_601_4,
                                 kCVAttachmentMode_ShouldPropagate);
