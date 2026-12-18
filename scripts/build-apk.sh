@@ -141,6 +141,16 @@ if command -v go >/dev/null; then
 else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
 fi
+# The GPU host library statically links third-party components (jemalloc).
+if [ -f "$O/lib/arm64-v8a/libreims_vgpu.so" ]; then
+  if [ ! -s build/gpu/host/LICENSES.txt ]; then
+    echo "build-apk.sh: missing build/gpu/host/LICENSES.txt (rebuild with scripts/build-gpu.sh lib host)" >&2
+    exit 1
+  fi
+  mkdir -p "$O/assets"
+  cat build/gpu/host/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+fi
 # Both the standalone shim and a full driver build carry license notices.
 if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"

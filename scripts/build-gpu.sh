@@ -7,15 +7,15 @@
 #   lib     reims-vgpu's host library for Android arm64, laid out as `cargo xtask dist` lays
 #           one out on Linux: build/gpu/dist/lib/libreims_vgpu.so, bin/reims-vgpu-compile (the
 #           shader compile helper the library starts beside its host's executable),
-#           include/reims_vgpu.h, and bin/harness, the C API's test host. Needs rustup (the
-#           working copy names its toolchain) with that toolchain's aarch64-linux-android
-#           target; the first build takes a long while.
+#           include/reims_vgpu.h, LICENSES.txt, and bin/harness, the C API's test host. Needs
+#           rustup (the working copy names its toolchain) with that toolchain's
+#           aarch64-linux-android target; the first build takes a long while.
 #   bundle  reims-vgpu's guest Metal bundle for iOS (arm64e), out of its tree:
 #           build/gpu/bundle/reims-graphics.bundle. Needs the iOS SDK; the private IOGPU
 #           framework, which the SDK lacks, is linked against gpu/bundle/compat's stub.
-#   host    gpu-host (gpu/host), against the library: build/gpu/host/bin, with the library
-#           and its helper beside it as they go to the device (the library is looked for in
-#           ../lib, and beside the host, where an app's package has it).
+#   host    gpu-host (gpu/host), against the library: build/gpu/host/bin, with the library,
+#           its helper, and LICENSES.txt beside it as they go to the device (the library is
+#           looked for in ../lib, and beside the host, where an app's package has it).
 #   record  record-device (gpu/record), which writes the record of a device's answers that
 #           ikernel --gpu-record reads: build/gpu/host/bin/record-device.
 #   shim    libidroid_vulkan.so alone (with libadrenotools' hooks), in build/gpu/driver: what
@@ -48,6 +48,12 @@ build_lib() {
     # succeeds, the library installs, and the runtime then refuses a device the patch took.
     gpu_check_m2v
     (cd "$RVG" &&
+        # 16 KiB jemalloc page size works on both 4 KiB and 16 KiB Android arm64 kernels;
+        # pass NDK's LLVM binutils so jemalloc's configure does not pick up host tools.
+        export JEMALLOC_SYS_WITH_LG_PAGE=14 \
+            AR="$NDK_BIN/llvm-ar" \
+            NM="$NDK_BIN/llvm-nm" \
+            RANLIB="$NDK_BIN/llvm-ranlib" &&
         cargo rustc --release --target $T -p reims-vgpu-c --lib --crate-type cdylib \
             --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&
         cargo build --release --target $T -p reims-vgpu-c -p reims-vgpu-vulkan \
@@ -59,10 +65,112 @@ build_lib() {
     cp "$RVG/crates/reims-vgpu-c/include/reims_vgpu.h" "$DIST/include/"
     cp "$RVG/crates/reims-vgpu-graphics/include"/*.h "$DIST/include/"
     cp "$RVG/guest/kext/src"/*.hpp "$DIST/include/kext/"
+    lib_notices "$DIST/LICENSES.txt"
     "$CC_aarch64_linux_android" -std=c11 -Wall -Wextra -Werror -pedantic -I "$DIST/include" \
         "$RVG/crates/reims-vgpu-c/tests/c/harness.c" -L "$DIST/lib" -lreims_vgpu \
         -Wl,-rpath,'$ORIGIN/../lib' -o "$DIST/bin/harness"
     echo "built $DIST"
+}
+
+# Third-party license notices for components statically linked into libreims_vgpu.so on Android
+# (jemalloc and its Rust bindings), collected from Cargo's resolved package sources.
+lib_notices() {
+    local out=$1 tmp=$1.tmp
+    rm -f "$tmp"
+    if ! (cd "$RVG" && python3 - "$T") > "$tmp" <<'PY'
+import json
+import pathlib
+import subprocess
+import sys
+
+target = sys.argv[1]
+proc = subprocess.run(
+    [
+        "cargo",
+        "metadata",
+        "--manifest-path",
+        "Cargo.toml",
+        "--filter-platform",
+        target,
+        "--format-version",
+        "1",
+    ],
+    capture_output=True,
+    text=True,
+)
+if proc.returncode != 0:
+    sys.stderr.write(f"lib_notices: cargo metadata failed:\n{proc.stderr}")
+    sys.exit(1)
+
+meta = json.loads(proc.stdout)
+packages = {pkg["id"]: pkg for pkg in meta["packages"]}
+nodes = {node["id"]: node for node in meta["resolve"]["nodes"]}
+
+root_ids = [pkg["id"] for pkg in meta["packages"] if pkg["name"] == "reims-vgpu-c"]
+if len(root_ids) != 1:
+    sys.stderr.write(f"lib_notices: expected 1 reims-vgpu-c package, found {len(root_ids)}\n")
+    sys.exit(1)
+
+reachable = {}
+stack = [root_ids[0]]
+while stack:
+    pid = stack.pop()
+    if pid in reachable:
+        continue
+    reachable[pid] = packages[pid]
+    node = nodes.get(pid)
+    if node:
+        stack.extend(node.get("dependencies", []))
+
+by_name = {}
+for pkg in reachable.values():
+    by_name.setdefault(pkg["name"], []).append(pkg)
+
+def require_pkg(name):
+    matches = by_name.get(name, [])
+    if len(matches) != 1:
+        sys.stderr.write(
+            f"lib_notices: expected 1 resolved {name} package for {target}, found {len(matches)}\n"
+        )
+        sys.exit(1)
+    return matches[0]
+
+def read_notice(path):
+    if not path.is_file():
+        sys.stderr.write(f"lib_notices: missing license file {path}\n")
+        sys.exit(1)
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        sys.stderr.write(f"lib_notices: empty license file {path}\n")
+        sys.exit(1)
+    return text
+
+jemalloc_sys = require_pkg("tikv-jemalloc-sys")
+jemallocator = require_pkg("tikv-jemallocator")
+sys_dir = pathlib.Path(jemalloc_sys["manifest_path"]).parent
+alloc_dir = pathlib.Path(jemallocator["manifest_path"]).parent
+
+sections = [
+    (
+        f"== jemalloc (tikv-jemalloc-sys {jemalloc_sys['version']})",
+        read_notice(sys_dir / "jemalloc" / "COPYING"),
+    ),
+    (
+        f"== tikv-jemalloc-sys {jemalloc_sys['version']}",
+        read_notice(sys_dir / "LICENSE-MIT"),
+    ),
+    (
+        f"== tikv-jemallocator {jemallocator['version']}",
+        read_notice(alloc_dir / "LICENSE-MIT"),
+    ),
+]
+sys.stdout.write("\n\n".join(f"{header}\n{body}" for header, body in sections) + "\n\n")
+PY
+    then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$out"
 }
 
 build_bundle() {
@@ -168,9 +276,14 @@ build_host() {
     if [ -d "$RVG/guest/kext/src" ]; then
         kext_inc=$RVG/guest/kext/src
     fi
+    if [ ! -s "$DIST/LICENSES.txt" ]; then
+        echo "build-gpu.sh: missing $DIST/LICENSES.txt (rebuild with scripts/build-gpu.sh lib)" >&2
+        exit 1
+    fi
     mkdir -p "$H/bin" "$H/lib"
     cp "$DIST/lib/libreims_vgpu.so" "$H/lib/"
     cp "$DIST/bin/reims-vgpu-compile" "$H/bin/"
+    cp "$DIST/LICENSES.txt" "$H/LICENSES.txt"
     "$CXX_aarch64_linux_android" -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \
         -I "$wire_inc" -I "$DIST/include" -I "$kext_inc" \
         -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" -o "$H/bin/gpu-host" \
