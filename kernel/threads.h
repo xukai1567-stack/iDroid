@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <ucontext.h>
 
+#include "qos_nice.h"
 #include "trap.h"
 
 namespace idroid::threads {
@@ -35,7 +36,7 @@ static_assert(sizeof(GuestState) == 68 * 4, "ARM_THREAD_STATE64_COUNT words");
 
 // Publishes a guest thread's port before returning, or returns a host pthread error.
 // `suspended`: the thread waits for thread_resume before it runs guest code (PTHREAD_START_SUSPENDED).
-int spawn(const GuestRegs& r, uint32_t thread_port, bool suspended = false);
+int spawn(const GuestRegs& r, uint32_t thread_port, bool suspended = false, uint32_t initial_qos = 0);
 // thread_create_running: a thread of no pthread, starting at the state given (TSD base 0, as
 // XNU leaves TPIDRRO_EL0 of a thread it makes). Same contract as spawn.
 int spawn_state(const GuestState& st, uint32_t thread_port);
@@ -50,19 +51,16 @@ void reset_after_fork();
 // exec: other guest threads of the process end.
 void kill_others();
 
-// iOS's quality of service as the host's niceness (--no-qos-nice: off): a workqueue thread
-// serving background or maintenance work runs at nice +6, utility at +2, the rest at the
-// process's own; and a thread that sets PRIO_DARWIN_BG on itself goes to +6 until it clears
-// it. Under load the screen's threads (backboardd's render server, the apps' main threads)
-// then get the processors before iOS's indexers and analysers.
+// iOS QoS and real-time policy mapped to host niceness (--no-qos-nice: off): RT -6,
+// user-interactive -4, user-initiated -2, default 0, utility +2, background/maintenance/+BG +6.
+// Host display, touch, and audio threads stay strictly ahead at -8.
 extern bool g_qos_nice;
-// main: the niceness the process started with, and whether it may go back to it.
 void qos_nice_init();
-// The calling thread's niceness for XNU thread QoS `qos` (1 maintenance .. 6 user
-// interactive; 0: none, the process's own).
+void qos_nice_reset_self();
 void qos_nice_apply(uint32_t qos);
-// The calling thread is background (setpriority PRIO_DARWIN_THREAD, PRIO_DARWIN_BG) or not.
 void qos_nice_background(bool background);
+void qos_nice_set_self(qos_nice::SetSelfAction act);
+bool qos_nice_apply_policy(uint32_t port, qos_nice::PolicyAction act);
 
 // The workqueue kqueue has deliverable events: make sure a worker will collect them.
 void kevent_request(bool manager);

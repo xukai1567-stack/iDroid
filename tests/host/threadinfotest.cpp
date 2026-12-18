@@ -232,6 +232,18 @@ namespace commpage {
 uint64_t absolute_time() { return 0; }
 }  // namespace commpage
 
+namespace threads {
+static int policy_calls = 0;
+static uint32_t policy_port = 0;
+static qos_nice::PolicyAction policy_last{};
+bool qos_nice_apply_policy(uint32_t port, qos_nice::PolicyAction act) {
+  ++policy_calls;
+  policy_port = port;
+  policy_last = act;
+  return true;
+}
+}  // namespace threads
+
 }  // namespace idroid
 
 using namespace idroid;
@@ -574,6 +586,60 @@ int main() {
     ReplyView viaOld{};
     check(call_thread_info(0x5998, mig::Kobj::kThread, 3, 10, 8, &viaOld) && viaOld.ret == kKernInvalidArgument,
           "thread_info still rejects an unrelated name");
+
+    // thread_with_port resolves self, peer, and remapped port via thread_port_key; rejects foreign/unknown.
+    auto find_with_port = [](uint32_t port) -> ThreadHost* {
+      ThreadHost* hit = nullptr;
+      bool ok = thread_with_port(port, [](ThreadHost* th, void* ctx) { *static_cast<ThreadHost**>(ctx) = th; }, &hit);
+      return ok ? hit : nullptr;
+    };
+    check(find_with_port(kSelfPort) == self && find_with_port(0x5999) == pth && !find_with_port(0x5998),
+          "thread_with_port resolves self and remapped thread_port_key, rejects unowned port");
+
+    // MIG_thread_policy_set (3617) wire parsing, flavor dispatch, and rejection paths.
+    auto call_policy_set = [](uint32_t port, mig::Kobj kind, uint32_t bits, uint32_t flavor, uint32_t count,
+                              const int32_t* words, uint32_t payload_bytes, int32_t* ret_out) {
+      uint8_t body[80] = {0, 0, 0, 0, 1, 0, 0, 0};
+      memcpy(body + 8, &flavor, 4);
+      memcpy(body + 12, &count, 4);
+      if (words && count && count <= 16) memcpy(body + 16, words, 4 * count);
+      mig::Request rq{};
+      rq.bits = bits;
+      rq.size = 24 + 8 + payload_bytes;
+      rq.remote = port;
+      rq.local = 0x2003;
+      rq.id = 3617;  // MIG_thread_policy_set
+      rq.body = body;
+      if (!mig::parse(rq)) return false;
+      trap::Ctx ctx{};
+      uint8_t reply[128] = {};
+      uint32_t rsize = 0;
+      uint64_t notifier = 0;
+      mig::serve(ctx, kind, rq, reply, sizeof reply, &rsize, &notifier);
+      if (rsize < 36) return false;
+      memcpy(ret_out, reply + 32, 4);
+      return true;
+    };
+    int32_t pret = -1;
+    const int32_t tc_words[4] = {0, 120000, 240000, 1}, qos_words[2] = {6, 0};
+    threads::policy_calls = 0;
+    check(call_policy_set(0x5999, mig::Kobj::kThread, 0, 2, 4, tc_words, 24, &pret) && pret == kKernSuccess &&
+              threads::policy_calls == 1 && threads::policy_port == 0x5999 &&
+              threads::policy_last.op == qos_nice::PolicyOp::kSetRealtime,
+          "MIG_thread_policy_set dispatches THREAD_TIME_CONSTRAINT_POLICY");
+    check(call_policy_set(0x5999, mig::Kobj::kThread, 0, 1, 0, nullptr, 8, &pret) && pret == kKernSuccess &&
+              threads::policy_calls == 2 && threads::policy_last.op == qos_nice::PolicyOp::kResetStandard,
+          "MIG_thread_policy_set dispatches THREAD_STANDARD_POLICY");
+    check(call_policy_set(kSelfPort, mig::Kobj::kThread, 0, 9, 2, qos_words, 16, &pret) && pret == kKernSuccess &&
+              threads::policy_calls == 3 && threads::policy_port == kSelfPort &&
+              threads::policy_last.op == qos_nice::PolicyOp::kSetQos && threads::policy_last.value == 6,
+          "MIG_thread_policy_set dispatches THREAD_QOS_POLICY");
+    check(call_policy_set(kSelfPort, mig::Kobj::kThread, 0, 2, 4, tc_words, 16, &pret) &&
+              pret == kKernInvalidArgument &&
+              call_policy_set(kSelfPort, mig::Kobj::kTask, 0, 1, 0, nullptr, 8, &pret) &&
+              pret == kKernInvalidArgument && threads::policy_calls == 3,
+          "MIG_thread_policy_set rejects truncated payload and non-thread kobject");
+
     ipc::remap_from = ipc::remap_to = 0;
     ipc::owned_self = 0;
     ipc::owned_thread = PeerState::kPort;
@@ -614,6 +680,9 @@ int main() {
 
   peer.stop.store(true, std::memory_order_release);
   pthread_join(pt, nullptr);
+
+  check(!thread_with_port(PeerState::kPort, [](ThreadHost*, void*) {}, nullptr),
+        "thread_with_port rejects retired peer");
 
   ReplyView pgone{};
   check(call_thread_info(PeerState::kPort, mig::Kobj::kThread, 3, 10, 8, &pgone), "retired peer reply parsed");

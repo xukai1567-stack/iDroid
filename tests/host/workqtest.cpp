@@ -83,6 +83,14 @@ void linux_read(int fd, void* buf, size_t n) {
   asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
 }
 
+long linux_getpriority() {
+  register long x0 asm("x0") = PRIO_PROCESS;
+  register long x1 asm("x1") = 0;
+  register long x8 asm("x8") = SYS_getpriority;
+  asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x8) : "memory");
+  return x0;
+}
+
 // Invokes a Darwin trap from inside a guest upcall through idroid_fast_svc_entry,
 // capturing both x0 and the Darwin BSD error carry flag (NZCV.C).
 struct DarwinTrapResult {
@@ -1367,6 +1375,124 @@ bool test_constrained_wake_burst_stress() {
   return true;
 }
 
+struct QosUpcallReport {
+  uint32_t flags;
+  uint32_t qos_state;
+  int32_t host_nice;
+  int32_t nice_ok;
+};
+
+[[noreturn]] void qos_override_worker_upcall(uint64_t, uint64_t, uint64_t, const uint64_t*,
+                                             uint64_t flags, uint64_t) {
+  uint64_t tp = 0;
+  asm volatile("mrs %0, tpidr_el0" : "=r"(tp));
+  const auto* th = reinterpret_cast<const idroid::ThreadHost*>(tp);
+  const long prio = linux_getpriority();
+  QosUpcallReport rep{
+      static_cast<uint32_t>(flags),
+      th->qos_policy_state,
+      prio > 0 ? static_cast<int32_t>(20 - prio) : 0,
+      prio > 0 ? 1 : 0,
+  };
+  linux_write(events[1], &rep, sizeof rep);
+  const uint64_t ret_op =
+      (flags & 0x00400000 /* WQ_FLAG_THREAD_WORKLOOP */) ? 0x100ull : 0x004ull;
+  guest_darwin_trap(idroid::gen::B_workq_kernreturn, ret_op, 0, 0);
+  for (;;) asm volatile("wfe");
+}
+
+bool test_workq_override_qos_separation() {
+  using namespace idroid;
+  namespace qn = idroid::qos_nice;
+  // Best-effort RLIMIT_NICE raise so setpriority boosts run when permitted (root/Android).
+  struct rlimit want_rl{40, 40};
+  (void)setrlimit(RLIMIT_NICE, &want_rl);
+  threads::qos_nice_init();
+
+  errno = 0;
+  const int base_nice = getpriority(PRIO_PROCESS, 0);
+  struct rlimit cur_rl{};
+  const bool have_prio = !(base_nice == -1 && errno != 0) && getrlimit(RLIMIT_NICE, &cur_rl) == 0;
+  const int min_nice =
+      !have_prio ? 20
+      : (cur_rl.rlim_cur == RLIM_INFINITY || cur_rl.rlim_cur >= 40) ? -20
+      : cur_rl.rlim_cur > 0 ? 20 - static_cast<int>(cur_rl.rlim_cur)
+                            : 20;
+  const bool nice_usable = have_prio && min_nice <= base_nice;
+  bool can_verify_nice = false;
+  if (nice_usable) {
+    const int probe = qn::target_nice(base_nice, min_nice, qn::kNiceUserInteractive);
+    if (setpriority(PRIO_PROCESS, 0, probe) == 0) {
+      can_verify_nice = true;
+      (void)setpriority(PRIO_PROCESS, 0, base_nice);
+    }
+  }
+
+  ThreadHost* th = thread_prepare();
+  ucontext_t uc{};
+  trap::Ctx ctx{&uc, th};
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(qos_override_worker_upcall), 16384, 0, 16, 8};
+
+  constexpr uint32_t kUtilWithUiOverride =
+      (1u << (qn::kPrioQosClassShift + qn::kQosUtility - 1)) |
+      (1u << (qn::kPrioQosOverrideShift + qn::kQosUserInteractive - 1)) |
+      qn::kPrioOverrideQosFlag | 0xffu;  // relpri 0
+  constexpr uint32_t kBgNoOverride =
+      (1u << (qn::kPrioQosClassShift + qn::kQosBackground - 1)) | 0xffu;
+
+  auto read_report = [](QosUpcallReport* out) {
+    pollfd p{events[0], POLLIN, 0};
+    return poll(&p, 1, 2000) == 1 && read(events[0], out, sizeof(*out)) == sizeof(*out);
+  };
+  auto check_report = [&](const char* label, const QosUpcallReport& rep, bool want_wl,
+                          uint32_t want_upcall_qos, uint32_t want_sched_qos, int want_delta) {
+    const bool is_wl = (rep.flags & 0x00400000u) != 0;
+    const uint32_t got_upcall_qos = rep.flags & 0xfffu;
+    const uint32_t got_sched_qos = rep.qos_state & qn::kStateQosMask;
+    const int want_nice = qn::target_nice(base_nice, min_nice, want_delta);
+    if (is_wl != want_wl || got_upcall_qos != want_upcall_qos ||
+        got_sched_qos != want_sched_qos ||
+        qn::effective_nice_delta(rep.qos_state) != want_delta ||
+        (can_verify_nice && (!rep.nice_ok || rep.host_nice != want_nice))) {
+      fprintf(stderr,
+              "%s mismatch: wl=%d(want %d) upcall_qos=%u(want %u) sched_qos=%u(want %u) "
+              "nice=%d(ok=%d want %d verify=%d)\n",
+              label, is_wl, want_wl, got_upcall_qos, want_upcall_qos, got_sched_qos,
+              want_sched_qos, rep.host_nice, rep.nice_ok, want_nice, can_verify_nice);
+      return false;
+    }
+    return true;
+  };
+
+  // 1. Workqueue request: utility base + UI override keeps utility in guest x4, UI for host nice.
+  uint64_t req_wq[4] = {0x020 /* WQOPS_QUEUE_REQTHREADS */, 0, 1,
+                        static_cast<uint64_t>(kUtilWithUiOverride | qn::kPrioOvercommitFlag)};
+  QosUpcallReport rep{};
+  if (threads::workq_kernreturn(ctx, req_wq).err != 0 || !read_report(&rep) ||
+      !check_report("workq utility+UI override", rep, false, qn::kQosUtility,
+                    qn::kQosUserInteractive, qn::kNiceUserInteractive))
+    return false;
+
+  // 2. Workloop request: utility base + UI override keeps utility in guest x4, UI for host nice.
+  Event wl_ev{1, -17 /* EVFILT_WORKLOOP */, 0x11 /* EV_ADD|EV_ONESHOT */,
+              static_cast<int32_t>(kUtilWithUiOverride), 0, 0x1 /* NOTE_WL_THREAD_REQUEST */, 0,
+              0, {}};
+  uint64_t ka[8] = {0x9999, reinterpret_cast<uint64_t>(&wl_ev), 1, 0, 0, 0, 0, 0};
+  if (kevent::kevent(ctx, 375, ka).err != 0 || !read_report(&rep) ||
+      !check_report("workloop utility+UI override", rep, true, qn::kQosUtility,
+                    qn::kQosUserInteractive, qn::kNiceUserInteractive))
+    return false;
+
+  // 3. Plain background workqueue request resets nice back down from the UI override.
+  uint64_t req_bg[4] = {0x020, 0, 1, static_cast<uint64_t>(kBgNoOverride | qn::kPrioOvercommitFlag)};
+  if (threads::workq_kernreturn(ctx, req_bg).err != 0 || !read_report(&rep) ||
+      !check_report("workq background reset", rep, false, qn::kQosBackground,
+                    qn::kQosBackground, qn::kNiceBackground))
+    return false;
+
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1389,6 +1515,7 @@ int main() {
   if (!run_in_fork(test_nonblocking_socket_preserves_cap)) return 1;
   if (!run_in_fork(test_failed_worker_create_cleanup)) return 1;
   if (!run_in_fork(test_constrained_wake_burst_stress)) return 1;
+  if (!run_in_fork(test_workq_override_qos_separation)) return 1;
   threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 0, 16, 8};
   if (!delivered(1)) return 1;
   auto child = proc::fork();

@@ -1068,8 +1068,10 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   th->suspend_count = 0;
   th->stopped = 0;
   guest_signals_on_exec(th);
-  // The port's stable key from the start: thread_terminate finds a thread by it.
-  th->thread_port_key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
+  // Publish the new thread port key after guest_signals_on_exec, which clears the old image's.
+  __atomic_store_n(&th->thread_port_key, ipc::kobject_key(th->thread_port, mig::Kobj::kThread),
+                   __ATOMIC_RELEASE);
+  threads::qos_nice_reset_self();
 
   uint64_t lo, hi;
   auto stack = [&] { return loader::build_stack(exe, resolved, argc, argv, envp, &lo, &hi, th->thread_port); };
@@ -2437,7 +2439,8 @@ trap::Sys fork() {
     th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
     th->reply_port = 0;
     guest_signals_on_fork(th);
-    th->thread_port_key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
+    __atomic_store_n(&th->thread_port_key, ipc::kobject_key(th->thread_port, mig::Kobj::kThread),
+                     __ATOMIC_RELEASE);
   }
   trap::necp_reset(trap::NecpReset::Fork);
   return trap::Sys::ok(static_cast<uint64_t>(pid), 1);

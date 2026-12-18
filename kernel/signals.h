@@ -68,6 +68,10 @@ struct ThreadHost {
   int32_t pthread_made;
   // Published only while waiting for a location; signal wakes do not publish fixes.
   std::atomic<uint32_t>* location_wait;
+  // Per-thread QoS / Mach policy state (qos_nice.h) and cached host nice delta.
+  uint32_t qos_policy_state;
+  int32_t nice_delta;
+  int32_t nice_lock;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -106,6 +110,10 @@ uint32_t live_threads(LiveThread* out, uint32_t max);
 void thread_retire();
 void threads_retired_reset();  // in a forked child
 ThreadHost* current_thread();  // valid inside the signal handler
+ThreadHost* self_thread();     // valid on any host thread after thread_prepare
+// Invokes `fn` on the live thread of this task named by `port` (holding retired-thread
+// teardown while looking up a peer so its ThreadHost and host_tid stay live).
+bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx);
 
 // kill -PWR PID from outside: every thread of the process logs where its guest code is
 // (the program counter and the frames' return addresses; in a system call, the call's).

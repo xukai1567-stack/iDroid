@@ -162,6 +162,17 @@ void test_event_overflow() {
   q.clear();
   events.clear();
   check(!pop(false) && !pop(true));
+
+  // Scheduling QoS survives both PendingRequests and EventOverflow round-trips.
+  requested[0] = true;
+  for (unsigned i = 0; i < kCapacity; ++i) check(q.push({0, i, (i % 6) + 1}));
+  constexpr unsigned wl_util = kFlagKevent | kFlagWorkloop | 3;
+  check(events.push(q, {kFlagKevent, 0, 4}));
+  check(events.push(q, {wl_util, 46, 6}));
+  check(pop(false) && r.upcall_flags == kFlagKevent && r.sched_qos == 4);
+  check(pop(false) && r.upcall_flags == wl_util && r.wl_id == 46 && r.sched_qos == 6);
+  for (unsigned i = 0; i < kCapacity; ++i) check(pop(true) && r.wl_id == i && r.sched_qos == (i % 6) + 1);
+  check(!pop(true));
   puts("workqueue: saturated single notifications, order, rescan and reset ok");
 }
 

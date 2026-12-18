@@ -1061,6 +1061,9 @@ ThreadHost* thread_prepare() {
   th->can_restart = 0;
   th->thread_port_key = 0;
   th->location_wait = nullptr;
+  th->qos_policy_state = 0;
+  th->nice_delta = INT32_MIN;
+  th->nice_lock = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -1089,6 +1092,33 @@ ThreadHost* current_thread() {
   uint64_t sp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
   auto* th = reinterpret_cast<ThreadHost*>(sp & ~(ThreadHost::kStackSize - 1));
   return th->magic == ThreadHost::kMagic ? th : nullptr;
+}
+
+ThreadHost* self_thread() { return g_tls_th; }
+
+bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx) {
+  if (!port || !fn) return false;
+  // Confirm `port` is a live kThread send right owned by this task so a foreign task's
+  // thread port or recycled name can never touch a local thread.
+  const uint64_t key = ipc::kobject_key(port, mig::Kobj::kThread);
+  if (!key) return false;
+  auto matches = [&](ThreadHost* th) {
+    const uint64_t k = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+    return k ? k == key : __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port;
+  };
+  if (g_tls_th && matches(g_tls_th)) { fn(g_tls_th, ctx); return true; }
+  RetiredHold h;
+  ThreadHost* fallback = nullptr;
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (!th) continue;
+    const uint64_t tk = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+    if (tk == key) { fn(th, ctx); return true; }
+    if (!tk && !fallback && __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) fallback = th;
+  }
+  if (!fallback) return false;
+  fn(fallback, ctx);
+  return true;
 }
 
 void log_guest_frames(uint64_t fp) {

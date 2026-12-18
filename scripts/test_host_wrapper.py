@@ -90,6 +90,7 @@ EXPECTED_HOST_ORDER = [
     "mmaptailtest",
     "workqueue_pending",
     "sandboxtest",
+    "qosnicetest",
     "workqtest",
     "locktest",
 ]
