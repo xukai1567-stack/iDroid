@@ -29,6 +29,20 @@ func wifiCmd(args []string) error {
 	return syncWifiService(*root, !*remove)
 }
 
+// allZero says whether b is non-empty and every byte of it is zero: a file an
+// interrupted write (or a bad copy of the Data volume) left with no content.
+func allZero(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // syncWifiService registers or removes Setup:/Network/Service/dev.idroid.en0 in iOS's
 // SystemConfiguration preferences.plist so wifid recognizes idroid-dns's
 // State:/Network/Service/dev.idroid.en0/IPv4 as en0's primary IPv4 service.
@@ -44,6 +58,17 @@ func syncWifiService(root string, enable bool) error {
 	}
 	doc := map[string]any{}
 	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		if allZero(raw) {
+			// iOS cannot read it either, and it holds nothing to keep: set it
+			// aside so the system writes its defaults again, instead of
+			// failing this refresh on every boot.
+			if renameErr := os.Rename(path, path+".corrupt"); renameErr != nil {
+				return fmt.Errorf("read %s: %w", scPrefsRelPath, err)
+			}
+			fmt.Fprintf(os.Stderr, "fwprep: %s was zero-filled; kept as %s.corrupt\n",
+				scPrefsRelPath, filepath.Base(scPrefsRelPath))
+			return nil
+		}
 		return fmt.Errorf("read %s: %w", scPrefsRelPath, err)
 	}
 	curSet, _ := doc["CurrentSet"].(string)

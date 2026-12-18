@@ -9,6 +9,8 @@ set -e
 cd "$(dirname "$0")/.."
 # The shell tools test needs no cross build: it runs here, on the host.
 sh tests/host/triagelogtest.sh
+# fwprep's preferences handling needs Go; skipped where it is not installed.
+sh tests/host/fwpreptest.sh
 
 # Keep these lists one test per line so concurrent PRs adding host tests do not
 # collide on a single line. PREBUILT_TESTS is sorted; HOST_TESTS preserves the
