@@ -4,9 +4,11 @@
 //   scripts/test-host.sh
 #include <pthread.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../../gpu/host/frame_hint.hpp"
@@ -721,6 +723,320 @@ void test_driver_and_display_reader_classification() {
               fake.made[1] == std::vector<int32_t>({950, 600, 500, 501, 502, 503, 110, 115}),
           "with slots past kFrame, ImageReader-117 and mali-event-hand outrank earlier kHost threads while rvg-event-waits remains excluded");
   }
+
+  // Under the 32-thread cap with 30 sleeping rvg-queue-* daemons, ImageReader-* and
+  // mali-event-hand must not lose slots to sleeping queues on initial fill or when new
+  // foreground lanes arrive.
+  {
+    Fake fake;
+    g = &fake;
+    fake.self = 10;
+    fake.threads = {10, 11};
+    FrameHint hint(seam_say, test_seams(), &fake);
+    auto has_tid = [](const std::vector<int32_t>& tids, int32_t want) {
+      return std::find(tids.begin(), tids.end(), want) != tids.end();
+    };
+    fake.now = 1000000000;
+    hint.report(5000000, 8333333, true, true);
+    std::vector<FrameHint::Thread> snap = {
+        {10, "display-link-rx", 4}, {11, "reims-vgpu.wind", 6}, {12, "m2v-submit", 8},
+        {13, "m2v-complete", 7},    {14, "gpu-service", 5},     {15, "display-link", 3},
+        {16, "rvg-control", 9},     {110, "ImageReader-117", 4}, {115, "mali-event-hand", 5},
+    };
+    for (int32_t tid = 200; tid < 230; ++tid)
+      snap.push_back({tid, "rvg-queue-" + std::to_string(tid - 200), 10});
+    fake.now += 2000000000;
+    hint.offer_threads(snap);
+    hint.report(5000000, 8333333, true, true);
+    check(fake.sets == 1 && fake.set_to.back().size() == 32 &&
+              has_tid(fake.set_to.back(), 110) && has_tid(fake.set_to.back(), 115),
+          "ImageReader-117 and mali-event-hand rank ahead of sleeping rvg-queue-* on 32-thread fill");
+    snap.push_back({4201, "rvg-lane-0x1000", 0});
+    snap.push_back({4202, "rvg-lane-0x2000", 0});
+    fake.now += 2000000000;
+    hint.offer_threads(snap);
+    hint.report(5000000, 8333333, true, true);
+    check(fake.sets == 2 && fake.set_to.back().size() == 32 &&
+              has_tid(fake.set_to.back(), 110) && has_tid(fake.set_to.back(), 115) &&
+              has_tid(fake.set_to.back(), 4201) && has_tid(fake.set_to.back(), 4202),
+          "fresh foreground lanes evict sleeping rvg-queue-* before ImageReader-117 and mali-event-hand");
+  }
+}
+
+void test_parse_proc_stat() {
+  std::string comm;
+  uint64_t ticks = 0;
+  check(FrameHint::parse_proc_stat(
+            "4201 (rvg-lane-0x1000) S 100 100 100 0 -1 4194560 12 0 0 0 18 7 0 0 20 0 60 0 100\n",
+            &comm, &ticks) && comm == "rvg-lane-0x1000" && ticks == 25,
+        "proc stat extracts comm and utime + stime ticks");
+  check(FrameHint::parse_proc_stat(
+            "4202 (rvg (lane) )x() R 100 100 100 0 -1 4194560 0 0 0 0 40 2 0 0 20 0 60 0\n",
+            &comm, &ticks) && comm == "rvg (lane) )x(" && ticks == 42,
+        "proc stat handles spaces and parentheses inside comm via strrchr");
+  check(FrameHint::parse_proc_stat("9 (x) S 1 1 1 0 -1 0 0 0 0 0 18446744073709551612 10 0 0\n",
+                                   &comm, &ticks) && ticks == UINT64_MAX,
+        "proc stat saturates 64-bit utime + stime overflow");
+  bool accepted_bad = false;
+  for (const char* bad : {static_cast<const char*>(nullptr), "10 no-parens S 1 1 1 0 -1 0 0 0 0 0 1 2\n",
+                          "10 )flipped( S 1 1 1 0 -1 0 0 0 0 0 1 2\n", "10 (nospace)S 1 1 1 0 -1 0 0 0 0 0 1 2\n",
+                          "10 (short) S 1 1 1 0 -1 0 0 0 0 0 1\n", "10 (short) S 1 1 1 0 -1\r\n18 7\n",
+                          "10 (neg) S 1 1 1 0 -1 0 0 0 0 0 -1 2\n", "10 (ws) S 1 1 1 0 -1 0 0 0 0 0 \v1 2\n"})
+    accepted_bad |= FrameHint::parse_proc_stat(bad, &comm, &ticks);
+  check(!accepted_bad, "proc stat rejects malformed lines");
+  check(FrameHint::classify_vgpu_role("rvg-control") == FrameHint::VgpuRole::kControl &&
+            FrameHint::classify_vgpu_role("rvg-refresh") == FrameHint::VgpuRole::kControl &&
+            FrameHint::classify_vgpu_role("rvg-ring0-2") == FrameHint::VgpuRole::kControl &&
+            FrameHint::classify_vgpu_role("rvg-lane-0x1000") == FrameHint::VgpuRole::kLane &&
+            FrameHint::classify_vgpu_role("rvg-queue-0") == FrameHint::VgpuRole::kQueue &&
+            FrameHint::classify_vgpu_role("rvg-helper") == FrameHint::VgpuRole::kOther &&
+            FrameHint::classify_vgpu_role("rvg-surfaces-0") == FrameHint::VgpuRole::kOther &&
+            FrameHint::classify_vgpu_role("ImageReader-117") == FrameHint::VgpuRole::kOther &&
+            FrameHint::classify_vgpu_role("mali-event-hand") == FrameHint::VgpuRole::kOther,
+        "kVgpu sub-roles rank control/ring0, lanes, support/driver workers and queues");
+}
+
+void test_active_vgpu_evicts_sleeping_queues_without_idle_churn() {
+  Fake fake;
+  g = &fake;
+  fake.self = 10;
+  fake.threads = {10, 11};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  auto has_tid = [](const std::vector<int32_t>& tids, int32_t want) {
+    return std::find(tids.begin(), tids.end(), want) != tids.end();
+  };
+  fake.now = 1000000000;
+  hint.report(5000000, 8333333, true, true);
+
+  // Boot settles with 6 core threads (10..15), rvg-control (16), 4 excluded compile workers
+  // (90..93), and 30 low-TID daemon rvg-queue-* threads (100..129) that ran briefly during boot.
+  std::vector<FrameHint::Thread> snap = {
+      {10, "display-link-rx", 4}, {11, "reims-vgpu.wind", 6}, {12, "m2v-submit", 8},
+      {13, "m2v-complete", 7},    {14, "gpu-service", 5},     {15, "display-link", 3},
+      {16, "rvg-control", 9},
+  };
+  for (int32_t tid = 90; tid <= 93; ++tid)
+    snap.push_back({tid, "rvg-compile-" + std::to_string(tid - 90), 50});
+  for (int32_t tid = 100; tid < 130; ++tid)
+    snap.push_back({tid, "rvg-queue-" + std::to_string(tid - 100), static_cast<uint64_t>(10 + tid - 100)});
+  auto step = [&]() {
+    fake.now += 2000000000;
+    hint.offer_threads(snap);
+    hint.report(5000000, 8333333, true, true);
+  };
+
+  step();
+  check(fake.sets == 1 && fake.set_to.back().size() == 32 &&
+            has_tid(fake.set_to.back(), 16) && has_tid(fake.set_to.back(), 100) &&
+            has_tid(fake.set_to.back(), 124) && !has_tid(fake.set_to.back(), 125) &&
+            !has_tid(fake.set_to.back(), 90),
+        "initial 32-thread session records baseline ticks and excludes kLibrary workers");
+
+  // Two idle windows with 1-tick quantization rollover on unheld queues (125..129): zero churn.
+  for (int window = 0; window < 2; ++window) {
+    for (FrameHint::Thread& t : snap)
+      if (t.tid >= 125 && t.tid < 130) t.ticks += 1;
+    step();
+  }
+  check(fake.sets == 1, "single-tick idle rollover across windows does not churn setThreads");
+
+  // 120 Hz drag: backboardd spawns high-TID rvg-lane-* and rvg-ring0-* workers (including a
+  // brand-new 0-tick lane) and wakes its existing high-TID rvg-queue-28 (tid 128).
+  for (FrameHint::Thread& t : snap)
+    if (t.tid == 128) t.ticks += 12;
+  for (const auto& w : {FrameHint::Thread{4201, "rvg-lane-0x1000", 18}, {4202, "rvg-lane-0x2000", 20},
+                        {4203, "rvg-ring0-1", 7}, {4204, "rvg-lane-0x3000", 0}})
+    snap.push_back(w);
+  step();
+  const auto& active_set = fake.set_to.back();
+  bool core_intact = true;
+  for (int32_t tid = 10; tid <= 16; ++tid)
+    if (!has_tid(active_set, tid)) core_intact = false;
+  check(fake.sets == 2 && active_set.size() == 32 && core_intact &&
+            has_tid(active_set, 4201) && has_tid(active_set, 4202) &&
+            has_tid(active_set, 4203) && has_tid(active_set, 4204) &&
+            has_tid(active_set, 128) && !has_tid(active_set, 124),
+        "active foreground lanes, ring0 and busy queue evict sleeping boot-time rvg-queue-* threads");
+
+  // Drag ends: 0 new ticks on all threads, then 1-tick noise on evicted queues (120..124).
+  step();
+  for (FrameHint::Thread& t : snap)
+    if (t.tid >= 120 && t.tid <= 124) t.ticks += 1;
+  step();
+  check(fake.sets == 2, "returning to idle keeps promoted foreground workers warm without setThreads churn");
+}
+
+void test_same_tid_activity_and_tier_precedence() {
+  static std::unordered_map<int32_t, FrameHint::VgpuRole> roles;
+  static std::unordered_map<int32_t, uint64_t> ticks;
+  auto make_seams = []() {
+    auto seams = test_seams();
+    seams.vgpu_role = [](int32_t tid) { return roles[tid]; };
+    seams.thread_ticks = [](int32_t tid, uint64_t* out) {
+      auto it = ticks.find(tid);
+      return it != ticks.end() && (*out = it->second, true);
+    };
+    return seams;
+  };
+
+  // 6-cap device with 5 core threads (self + window + 3 kFrame) leaves 1 kVgpu slot.
+  {
+    Fake fake;
+    g = &fake;
+    fake.self = 10, fake.window = {11}, fake.frame = {12, 13, 14};
+    fake.vgpu = {150, 200, 3500, 3600, 3700};
+    fake.threads = {10, 11, 12, 13, 14, 150, 200, 3500, 3600, 3700};
+    fake.cap = fake.refuse_above = 6;
+    roles = {{150, FrameHint::VgpuRole::kControl}, {200, FrameHint::VgpuRole::kQueue},
+             {3500, FrameHint::VgpuRole::kQueue},  {3600, FrameHint::VgpuRole::kOther},
+             {3700, FrameHint::VgpuRole::kLane}};
+    ticks = {{150, 50}, {200, 50}, {3500, 50}, {3600, 0}, {3700, 0}};
+    FrameHint hint(seam_say, make_seams(), &fake);
+    second(hint);
+    check(fake.asked == std::vector<size_t>({10, 6}) &&
+              fake.made.back() == std::vector<int32_t>({10, 11, 12, 13, 14, 150}),
+          "6-cap fallback preserves all core threads and picks initial kControl first");
+
+    // Busy kLane (3700) overtakes idle kControl (150) and is not evicted by old idle kControl at idle.
+    ticks[3700] += 10;
+    second(hint);
+    second(hint);
+    check(fake.sets == 1 && fake.set_to.back() == std::vector<int32_t>({10, 11, 12, 13, 14, 3700}),
+          "active kLane overtakes sleeping kControl");
+    second(hint);
+    second(hint);
+    check(fake.sets == 1, "held kLane is not evicted by an old idle kControl when returning to idle");
+
+    // Busy kOther (3600) overtakes kLane (3700) and stays warm at idle despite unheld kControl/kLane.
+    ticks[3600] += 15;
+    second(hint);
+    second(hint);
+    check(fake.sets == 2 && fake.asked == std::vector<size_t>({10, 6}) &&
+              fake.set_to.back() == std::vector<int32_t>({10, 11, 12, 13, 14, 3600}),
+          "same-TID activity promotes busy kOther at the accepted cap without displacing core tiers");
+    second(hint);
+    second(hint);
+    check(fake.sets == 2, "idle transition preserves held kOther without ping-ponging back to idle kControl");
+
+    // While 3600 stays alive and held (delta = 0), recycle tid 200 (prev = 50) to 1 (< kPromoteTickDelta)
+    // to prove no unsigned underflow, then recycle tid 3500 (prev = 50) to 3 (>= kPromoteTickDelta).
+    ticks[200] = 1;
+    second(hint);
+    second(hint);
+    check(fake.sets == 2, "recycled TID with 1 tick does not underflow or displace held worker");
+    ticks[3500] = 3;
+    second(hint);
+    second(hint);
+    check(fake.sets == 3 && fake.set_to.back() == std::vector<int32_t>({10, 11, 12, 13, 14, 3500}),
+          "recycled TID with >= 2 ticks promotes cleanly over held idle worker");
+
+    // All kVgpu exit: vgpu_ticks_ clears so a later respawn on tid 3500 (kQueue, ticks = 4 vs old 3)
+    // gets delta = 4 (Band 0, beating idle kControl 150) instead of stale delta = 4 - 3 = 1.
+    fake.threads = {10, 11, 12, 13, 14, 900};
+    ticks.clear();
+    second(hint);
+    second(hint);
+    fake.threads = {10, 11, 12, 13, 14, 150, 3500, 900};
+    ticks = {{150, 0}, {3500, 4}};
+    second(hint);
+    second(hint);
+    check(fake.set_to.back() == std::vector<int32_t>({10, 11, 12, 13, 14, 3500}),
+          "clearing vgpu_ticks_ when all kVgpu exit avoids stale baseline on later TID reuse");
+  }
+
+  // 5-cap device where self + kWindow + kFrame fill all 5 slots: hot kVgpu never displaces them.
+  {
+    Fake fake;
+    g = &fake;
+    fake.self = 10, fake.window = {11}, fake.frame = {12, 13, 14}, fake.vgpu = {4200};
+    fake.threads = {10, 11, 12, 13, 14, 4200};
+    fake.cap = fake.refuse_above = 5;
+    roles = {{4200, FrameHint::VgpuRole::kLane}}, ticks = {{4200, 0}};
+    FrameHint hint(seam_say, make_seams(), &fake);
+    second(hint);
+    ticks[4200] = 100;
+    second(hint);
+    second(hint);
+    check(fake.made.back() == std::vector<int32_t>({10, 11, 12, 13, 14}) && fake.sets == 0,
+          "hot kVgpu never displaces self, kWindow or kFrame on a 5-cap device");
+  }
+}
+
+void test_refused_same_tid_rotation_keeps_session_size() {
+  static std::unordered_map<int32_t, FrameHint::VgpuRole> roles;
+  static std::unordered_map<int32_t, uint64_t> ticks;
+  auto make_seams = []() {
+    auto seams = test_seams();
+    seams.vgpu_role = [](int32_t tid) { return roles[tid]; };
+    seams.thread_ticks = [](int32_t tid, uint64_t* out) {
+      auto it = ticks.find(tid);
+      return it != ticks.end() && (*out = it->second, true);
+    };
+    return seams;
+  };
+  auto setup = [](Fake& fake) {
+    fake.self = 10;
+    fake.window = {11};
+    fake.frame = {12, 13, 14, 15};
+    fake.vgpu = {16};
+    fake.threads = {10, 11, 12, 13, 14, 15, 16};
+    roles = {{16, FrameHint::VgpuRole::kControl}};
+    ticks = {{16, 10}};
+    for (int32_t tid = 100; tid <= 130; ++tid) {
+      fake.vgpu.push_back(tid);
+      fake.threads.push_back(tid);
+      roles[tid] = FrameHint::VgpuRole::kQueue;
+      ticks[tid] = 10;
+    }
+  };
+  auto has_tid = [](const std::vector<int32_t>& tids, int32_t want) {
+    return std::find(tids.begin(), tids.end(), want) != tids.end();
+  };
+
+  // With setThreads: a refused same-TID activity rotation retains the existing 32-thread session
+  // instead of halving down to 16 and getting stuck at 16 on subsequent refreshes.
+  {
+    Fake fake;
+    g = &fake;
+    setup(fake);
+    FrameHint hint(seam_say, make_seams(), &fake);
+    second(hint);
+    check(fake.made.size() == 1 && fake.made[0].size() == 32,
+          "initial session starts at 32 threads before activity rotation");
+
+    fake.refuse_above = 16;
+    ticks[128] += 12;
+    second(hint);
+    second(hint);
+    check(fake.sets == 1 && fake.set_to[0].size() == 32 && fake.closes == 0,
+          "refused same-TID rotation does not shrink an intact 32-thread session");
+    check(logged("was refused") == 1, "refused rotation logs refusal once");
+
+    fake.refuse_above = static_cast<size_t>(-1);
+    ticks[129] += 12;
+    second(hint);
+    second(hint);
+    check(fake.sets == 2 && fake.set_to.back().size() == 32 && has_tid(fake.set_to.back(), 129),
+          "subsequent same-TID rotation keeps all 32 slots instead of shrinking to 16");
+  }
+
+  // Without setThreads (API 33): the previous session was closed, so refusal still falls back.
+  {
+    Fake fake;
+    g = &fake;
+    setup(fake);
+    auto seams = make_seams();
+    seams.set_threads = nullptr;
+    FrameHint hint(seam_say, seams, &fake);
+    second(hint);
+    fake.refuse_above = 16;
+    ticks[128] += 12;
+    second(hint);
+    second(hint);
+    check(fake.closes == 1 && fake.asked == std::vector<size_t>({32, 32, 16}) &&
+              fake.made.back().size() == 16,
+          "without setThreads, a refused same-TID recreate still falls back after closing the old session");
+  }
 }
 
 }  // namespace
@@ -747,6 +1063,10 @@ int main() {
   test_live_tid_retry_on_transient_exit();
   test_concurrent_rename_during_adpf_selection();
   test_driver_and_display_reader_classification();
+  test_parse_proc_stat();
+  test_active_vgpu_evicts_sleeping_queues_without_idle_churn();
+  test_same_tid_activity_and_tier_precedence();
+  test_refused_same_tid_rotation_keeps_session_size();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;
