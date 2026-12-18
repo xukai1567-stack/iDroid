@@ -388,7 +388,7 @@ void xml(std::string& o, const Value& v) {
 // A small XML reader for matching dictionaries.
 class XmlParser {
  public:
-  explicit XmlParser(const std::string& s) : s_(s) {}
+  explicit XmlParser(const std::string& s, bool surface) : s_(s), surface_(surface) {}
   bool parse(Value* v) { skip(); return value(v); }
 
  private:
@@ -456,6 +456,16 @@ class XmlParser {
     if (!empty) { std::string n2; bool c2, e2; tag(&n2, &c2, &e2); }
     if (name == "string") { v->t = Value::kString; v->s = t; return true; }
     if (name == "integer") { v->t = Value::kNumber; v->num = strtoull(t.c_str(), nullptr, 0); return true; }
+    if (surface_ && name == "real") {
+      char* end;
+      const double number = strtod(t.c_str(), &end);
+      if (end == t.c_str() || t.find_first_not_of(" \t\r\n", end - t.c_str()) != std::string::npos)
+        return false;
+      v->t = Value::kNumber;
+      v->bits = 63;  // same representation as a binary double
+      memcpy(&v->num, &number, sizeof number);
+      return true;
+    }
     if (name == "data") {
       v->t = Value::kData;
       uint32_t acc = 0;
@@ -474,6 +484,7 @@ class XmlParser {
     return true;
   }
   const std::string& s_;
+  const bool surface_;
   size_t p_ = 0;
 };
 
@@ -1526,10 +1537,10 @@ class Reader {
   const uint8_t* end_;
 };
 
-bool parse_matching(const std::string& s, Value* m) {
+bool parse_matching(const std::string& s, Value* m, bool surface = false) {
   if (!s.empty() && (static_cast<uint8_t>(s[0]) == 0xd3 || static_cast<uint8_t>(s[0]) == 0xd4))
     return BinParser(reinterpret_cast<const uint8_t*>(s.data()), s.size()).parse(m);
-  return XmlParser(s).parse(m);
+  return XmlParser(s, surface).parse(m);
 }
 
 std::string describe(const Value& m) {
@@ -3272,7 +3283,7 @@ bool extended_pixels(const Value& d, iosurface::Plane& plane) {
 
 bool surface_props(const std::string& ser, iosurface::Props* p) {
   Value d;
-  if (!parse_matching(ser, &d) || d.t != Value::kDict) return false;
+  if (!parse_matching(ser, &d, /*surface=*/true) || d.t != Value::kDict) return false;
   *p = {};
   p->width = num_of(d, "IOSurfaceWidth");
   p->height = num_of(d, "IOSurfaceHeight");
