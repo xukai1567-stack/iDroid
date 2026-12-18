@@ -186,9 +186,29 @@ public class GpuDriverTest {
         Files.delete(cache.toPath());
     }
 
+    private static void checkRenderBoxGpu() {
+        if (!Gpu.supportsRenderBoxGpu(new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES)))
+            throw new AssertionError("expected RenderBox GPU enabled on full-floor system driver");
+        Gpu.Attempt[] disabled = {
+            null,
+            new Gpu.Attempt(Gpu.Driver.SYSTEM, true, false, Gpu.Probe.YES),
+            new Gpu.Attempt(Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS),
+            new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.APPS),
+            new Gpu.Attempt(Gpu.Driver.SYSTEM, true, false, Gpu.Probe.SERVICES),
+            new Gpu.Attempt(Gpu.Driver.TURNIP, false, false, Gpu.Probe.YES),
+            new Gpu.Attempt(Gpu.Driver.PANVK, false, false, Gpu.Probe.EXPERIMENTAL),
+            new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL),
+        };
+        for (Gpu.Attempt a : disabled) {
+            if (Gpu.supportsRenderBoxGpu(a))
+                throw new AssertionError("expected RenderBox GPU disabled for " + (a == null ? "null" : a.name() + "/" + a.probe));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         checkAttempts();
         checkDriverOrder();
+        checkRenderBoxGpu();
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()

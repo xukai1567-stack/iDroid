@@ -666,9 +666,12 @@ watch event semaphores or the device cannot export a fence for that submission.
   boot of a new Data volume with the GPU, and a device whose GPU the library refuses,
   have not been run.
 - `cameracaptured` gets no GPU, Core Animation's precompiled pipelines and compressed
-  images are off, SwiftUI's RenderBox draws on the CPU (`scripts/boot-gpu.sh` says why:
-  an Adreno shader compiler crash, and shaders that read the attachment they draw into;
-  RenderBox has not yet been re-tested with the in-place read fixes above).
+  images are off. The Android app enables SwiftUI's RenderBox on the GPU (`RB_DISABLE_GPU=0`)
+  by default on full-floor system Vulkan drivers with full compositor acceleration (verified
+  clean on Galaxy S25 / Adreno 830 with the system driver; Turnip SAFE on Adreno 830 still
+  exhibits rendering corruption and excessive render-pass restarts, so bundled Mesa drivers
+  and small-floor/adapter modes keep `RB_DISABLE_GPU=1`). The development boot script
+  (`scripts/boot-gpu.sh`) keeps `RB_DISABLE_GPU=1` by default.
 - Core Animation's compute kernels are slow on Adreno (an imageblock is emulated with
   threadgroup memory and barriers). Its blurs, and its variable blurs' base-mip copy and
   downsample, are switched to render passes for that (on a Mali-G715 one variable-blur kernel
