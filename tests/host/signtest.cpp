@@ -313,6 +313,20 @@ static bool verify_entitled_slice(const uint8_t* d, size_t len, const char* want
   return true;
 }
 
+// The first well-formed blob of `magic` in a signed image, or nullptr.
+static const uint8_t* find_blob(const std::vector<uint8_t>& b, uint32_t magic, uint32_t* len) {
+  for (size_t i = 0; i + 8 <= b.size(); ++i) {
+    if (adhoc_be32(b.data() + i) == magic) {
+      uint32_t n = adhoc_be32(b.data() + i + 4);
+      if (n >= 8 && i + n <= b.size()) {
+        *len = n;
+        return b.data() + i;
+      }
+    }
+  }
+  return nullptr;
+}
+
 int main() {
   // 1. SHA-256 NIST test vectors
   {
@@ -455,7 +469,7 @@ int main() {
   }
 
   // 2c. Already-signed binaries missing keychain entitlements are re-signed; binaries
-  //     that already carry keychain entitlements (or non-zero trailing data) stay untouched.
+  //     whose DER already carries them (or that have non-zero trailing data) stay untouched.
   {
     uint8_t *xml = nullptr, *der = nullptr;
     size_t xml_len = 0, der_len = 0;
@@ -672,8 +686,9 @@ int main() {
     unlink(p3.c_str());
 
     // 2c-5: XML parsing edge cases:
-    //   (a) Existing XML keychain entitlements (even without DER) -> SKIPPED.
-    //   (b) Alternate valid formatting (<key >application-identifier</key>) -> SKIPPED.
+    //   (a) Existing XML keychain entitlements without DER -> re-signed: SecTask reads
+    //       only the DER blob on a device, so XML alone leaves the app with none.
+    //   (b) Alternate valid formatting (<key >application-identifier</key>) -> recognized.
     //   (c) Commented-out <!-- <key>application-identifier</key> --> -> NOT mistaken; re-signed!
     uint8_t *orig_xml = nullptr, *orig_der = nullptr;
     size_t orig_xml_len = 0, orig_der_len = 0;
@@ -688,10 +703,21 @@ int main() {
           "2c: sign with XML-only application-identifier entitlement");
     std::vector<uint8_t> xml_before, xml_after;
     check(read_file(p4, &xml_before), "2c: read XML-only signed binary");
+    check(adhoc_sign_file_info(p4.c_str(), &app_info) == ADHOC_SIGN_SIGNED,
+          "2c: re-sign XML-only keychain binary so SecTask has DER entitlements");
+    check(read_file(p4, &xml_after) && xml_after != xml_before,
+          "2c: XML-only keychain binary was replaced");
+    uint32_t added_der_len = 0;
+    const uint8_t* added_der =
+        find_blob(xml_after, ADHOC_CSMAGIC_EMBEDDED_DER_ENTITLEMENTS, &added_der_len);
+    struct AdhocPlistVal* added_der_dict = nullptr;
+    check(added_der &&
+              adhoc_plist_parse_der(added_der + 8, added_der_len - 8, &added_der_dict) &&
+              adhoc_plist_has_keychain(added_der_dict),
+          "2c: the added DER blob carries the keychain entitlements");
+    adhoc_plist_free(added_der_dict);
     check(adhoc_sign_file_info(p4.c_str(), &app_info) == ADHOC_SIGN_SKIPPED,
-          "2c: skip binary that already carries XML application-identifier");
-    check(read_file(p4, &xml_after) && xml_after == xml_before,
-          "2c: XML-only keychain binary bytes left untouched");
+          "2c: dual-encoded binary is idempotent on the next pass");
     unlink(p4.c_str());
 
     std::string p4_ws = std::string(dir) + "/HasXmlWsKeychain";
@@ -707,10 +733,12 @@ int main() {
           "2c: sign with <key >application-identifier</key>");
     std::vector<uint8_t> ws_before, ws_after;
     check(read_file(p4_ws, &ws_before), "2c: read <key > signed binary");
+    check(adhoc_sign_file_info(p4_ws.c_str(), &app_info) == ADHOC_SIGN_SIGNED,
+          "2c: <key >application-identifier</key> is recognized, and DER added");
+    check(read_file(p4_ws, &ws_after) && ws_after != ws_before,
+          "2c: <key > XML-only binary was replaced");
     check(adhoc_sign_file_info(p4_ws.c_str(), &app_info) == ADHOC_SIGN_SKIPPED,
-          "2c: recognize <key >application-identifier</key> as existing keychain entitlement");
-    check(read_file(p4_ws, &ws_after) && ws_after == ws_before,
-          "2c: <key > binary bytes left untouched");
+          "2c: <key > dual-encoded binary is idempotent");
     unlink(p4_ws.c_str());
 
     std::string p4_cmt = std::string(dir) + "/CommentedKeychain";
