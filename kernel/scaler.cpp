@@ -663,7 +663,11 @@ uint64_t now_us() {
 }
 
 int32_t transfer(const std::string& in) {
-  if (in.size() < kRequestSize) return kIOReturnBadArgument;
+  if (in.size() < kRequestSize) {
+    ILOG(kMissing, "scaler: refused pid %d reason request-size bytes %zu -> %#x", getpid(), in.size(),
+         static_cast<uint32_t>(kIOReturnBadArgument));
+    return kIOReturnBadArgument;
+  }
   auto u32 = [&](size_t o) {
     uint32_t v;
     memcpy(&v, in.data() + o, 4);
@@ -675,22 +679,36 @@ int32_t transfer(const std::string& in) {
     return v;
   };
   Held s, d;
-  if (!s.take(u32(kSrcId)) || !d.take(u32(kDstId))) return kIOReturnNotFound;
+  if (!s.take(u32(kSrcId)) || !d.take(u32(kDstId))) {
+    ILOG(kMissing, "scaler: refused pid %d reason surface src %u held %u dst %u held %u -> %#x", getpid(),
+         u32(kSrcId), unsigned(s.held), u32(kDstId), unsigned(d.held), static_cast<uint32_t>(kIOReturnNotFound));
+    return kIOReturnNotFound;
+  }
   const uint32_t transform = u64(kOptions) & 0x1f;
   if (!knows(s.p) || !knows(d.p) || (transform & ~(kMirrorX | kMirrorY | kTurn))) {
     // Not done: a caller that can falls back to its own copy.
-    ILOG(kMissing, "scaler: transfer %u (%s) -> %u (%s) transform %#x: unsupported", s.id, code(s.p.pixel_format).s,
-         d.id, code(d.p.pixel_format).s, transform);
+    ILOG(kMissing, "scaler: transfer %u (%s) -> %u (%s) transform %#x: unsupported pid %d src-known %u dst-known %u -> %#x",
+         s.id, code(s.p.pixel_format).s, d.id, code(d.p.pixel_format).s, transform, getpid(), unsigned(knows(s.p)),
+         unsigned(knows(d.p)), static_cast<uint32_t>(kIOReturnUnsupported));
     return kIOReturnUnsupported;
   }
   Rect from{float(u64(kSrcRect)) / 65536, float(u64(kSrcRect + 8)) / 65536, float(u64(kSrcRect + 16)) / 65536,
             float(u64(kSrcRect + 24)) / 65536};
   if (from.w <= 0 || from.h <= 0) from = {0, 0, float(s.p.width), float(s.p.height)};
-  if (from.x < 0 || from.y < 0 || from.x + from.w > s.p.width + .5f || from.y + from.h > s.p.height + .5f)
+  if (from.x < 0 || from.y < 0 || from.x + from.w > s.p.width + .5f || from.y + from.h > s.p.height + .5f) {
+    ILOG(kMissing, "scaler: refused pid %d reason source-rect surface %u %llux%llu %s [%g %g %g %g] -> %#x",
+         getpid(), s.id, static_cast<unsigned long long>(s.p.width), static_cast<unsigned long long>(s.p.height),
+         code(s.p.pixel_format).s, from.x, from.y, from.w, from.h, static_cast<uint32_t>(kIOReturnBadArgument));
     return kIOReturnBadArgument;
+  }
   Box to{u32(kDstRect), u32(kDstRect + 4), u32(kDstRect + 8), u32(kDstRect + 12)};
   if (!to.w || !to.h) to = {0, 0, uint32_t(d.p.width), uint32_t(d.p.height)};
-  if (to.x >= d.p.width || to.y >= d.p.height) return kIOReturnBadArgument;
+  if (to.x >= d.p.width || to.y >= d.p.height) {
+    ILOG(kMissing, "scaler: refused pid %d reason destination-rect surface %u %llux%llu %s [%u %u %u %u] -> %#x",
+         getpid(), d.id, static_cast<unsigned long long>(d.p.width), static_cast<unsigned long long>(d.p.height),
+         code(d.p.pixel_format).s, to.x, to.y, to.w, to.h, static_cast<uint32_t>(kIOReturnBadArgument));
+    return kIOReturnBadArgument;
+  }
   to.w = std::min<uint32_t>(to.w, uint32_t(d.p.width) - to.x);
   to.h = std::min<uint32_t>(to.h, uint32_t(d.p.height) - to.y);
 
