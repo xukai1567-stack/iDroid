@@ -54,7 +54,7 @@ static void scale(uint8_t* dst, const uint8_t* src, int w, int h, int uv) {
   }
 }
 
-JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_VideoFrames_reduce(JNIEnv* env, jclass type,
+JNIEXPORT jboolean JNICALL Java_io_github_xukai1567_idroid_VideoFrames_reduce(JNIEnv* env, jclass type,
     jobject dst, jobject y, jobject u, jobject v, jint w, jint h) {
   (void)type;
   if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || w % 48 || h % 6) return JNI_FALSE;
@@ -74,7 +74,7 @@ JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_VideoFrames_reduce(JNIEnv* env,
   return JNI_TRUE;
 }
 
-JNIEXPORT jobject JNICALL Java_dev_idroid_panel_VideoFrames_map(JNIEnv* e, jclass type, jint fd, jint bytes) {
+JNIEXPORT jobject JNICALL Java_io_github_xukai1567_idroid_VideoFrames_map(JNIEnv* e, jclass type, jint fd, jint bytes) {
   (void)type;
   if (fd < 0 || bytes <= 0) return NULL;
   void* p = mmap(NULL, (size_t)bytes, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
@@ -84,7 +84,7 @@ JNIEXPORT jobject JNICALL Java_dev_idroid_panel_VideoFrames_map(JNIEnv* e, jclas
   return result;
 }
 
-JNIEXPORT void JNICALL Java_dev_idroid_panel_VideoFrames_unmap(JNIEnv* e, jclass type, jobject data) {
+JNIEXPORT void JNICALL Java_io_github_xukai1567_idroid_VideoFrames_unmap(JNIEnv* e, jclass type, jobject data) {
   (void)type;
   void* p = (*e)->GetDirectBufferAddress(e, data);
   jlong bytes = (*e)->GetDirectBufferCapacity(e, data);

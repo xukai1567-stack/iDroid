@@ -29,25 +29,25 @@ and pixel packer. The test does not boot an iPhone or use a network.
 ```sh
 out=$(mktemp -d)
 sdk="$ANDROID_HOME/platforms/android-36/android.jar"
-src=app/src/dev/idroid/panel
+src=app/src/io/github/xukai1567/idroid
 mkdir "$out/classes"
 # This standalone probe reads the decoded images itself and needs no display library.
 cat > "$out/DisplayLink.java" <<'EOF'
 // SPDX-License-Identifier: GPL-3.0-or-later
-package dev.idroid.panel;
+package io.github.xukai1567.idroid;
 final class DisplayLink { static final boolean LOADED = false; }
 EOF
 javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$out/classes" \
   "$src"/{CameraYuv,AvcProtocol,VideoFrames,VideoDecoderLink,AerialDecoder}.java \
   "$out/DisplayLink.java" spikes/avplayer/AvcOrder.java
 "$ANDROID_HOME/build-tools/36.0.0/d8" --lib "$sdk" --min-api 31 \
-  --output "$out/test.jar" "$out"/classes/dev/idroid/panel/*.class
+  --output "$out/test.jar" "$out"/classes/io/github/xukai1567/idroid/*.class
 ffmpeg -v error -f lavfi -i testsrc2=size=854x480:rate=30:duration=2 \
   -c:v libx264 -pix_fmt yuv420p -bf 3 -g 60 -movflags +faststart "$out/order.mp4"
 dir=$(adb shell mktemp -d /data/local/tmp/avc.XXXXXXXX | tr -d '\r')
 adb push "$out/test.jar" "$out/order.mp4" "$dir/"
 adb shell chmod 444 "$dir/test.jar"
-probe="CLASSPATH=$dir/test.jar app_process /system/bin dev.idroid.panel.AvcOrder $dir/order.mp4"
+probe="CLASSPATH=$dir/test.jar app_process /system/bin io.github.xukai1567.idroid.AvcOrder $dir/order.mp4"
 adb shell "$probe --default"
 adb shell "$probe" > "$out/decode.log"
 python3 spikes/avplayer/verify-order.py "$out/order.mp4" "$out/decode.log" --ordered

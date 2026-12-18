@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.idroid.panel">
+    package="io.github.xukai1567.idroid">
     <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
@@ -37,7 +37,7 @@
 
     <application
         android:name=".IdroidApp"
-        android:label="iDroid"
+        android:label="iDroid Ultimate"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -65,7 +65,7 @@
             android:exported="false"
             android:label="@string/settings_title"
             android:theme="@style/Theme.Idroid"
-            android:taskAffinity="dev.idroid.panel.settings"
+            android:taskAffinity="io.github.xukai1567.idroid.settings"
             android:screenOrientation="portrait" />
         <activity
             android:name=".SetupActivity"
@@ -75,16 +75,16 @@
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider
             android:name=".LogProvider"
-            android:authorities="dev.idroid.panel.logs"
+            android:authorities="io.github.xukai1567.idroid.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
         <provider
             android:name=".PrivilegeBinderProvider"
-            android:authorities="dev.idroid.panel.privilege"
+            android:authorities="io.github.xukai1567.idroid.privilege"
             android:exported="false" />
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="dev.idroid.panel.shizuku"
+            android:authorities="io.github.xukai1567.idroid.shizuku"
             android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
@@ -163,7 +163,7 @@
         <!-- iOS's files in Android's Files app and file pickers (IosFiles). -->
         <provider
             android:name=".IosFiles"
-            android:authorities="dev.idroid.panel.files"
+            android:authorities="io.github.xukai1567.idroid.files"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">

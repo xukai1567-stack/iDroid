@@ -347,7 +347,7 @@ jobs:
           CP="build/apk/classes:$ANDROID_HOME/platforms/android-37.0/android.jar"
           mkdir -p build/gpu-tests
           javac --release 8 -Xlint:-options -cp "$CP" -d build/gpu-tests tests/android/GpuDriverTest.java
-          java -cp "build/gpu-tests:$CP" dev.idroid.panel.GpuDriverTest
+          java -cp "build/gpu-tests:$CP" io.github.xukai1567.idroid.GpuDriverTest
 
       - uses: actions/upload-artifact@v7
         with:

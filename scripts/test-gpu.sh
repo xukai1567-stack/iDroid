@@ -35,7 +35,7 @@ mkdir -p "$GPU_OUT/tmp"
 LIB=$GPU_OUT/host/lib/libreims_vgpu.so
 if [ "${IDROID_TARGET:-shell}" = app ]; then
     T=$DEV
-    SOCKET=${GPU_SOCKET:-@dev.idroid.panel.gpu-test}
+    SOCKET=${GPU_SOCKET:-@io.github.xukai1567.idroid.gpu-test}
     [ "$GPU_OUT/tmp/libreims_vgpu.so" -nt "$LIB" ] || "$NDK_BIN/llvm-strip" -o "$GPU_OUT/tmp/libreims_vgpu.so" "$LIB"
     LIB=$GPU_OUT/tmp/libreims_vgpu.so
 else

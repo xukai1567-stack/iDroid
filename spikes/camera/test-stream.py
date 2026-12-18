@@ -47,7 +47,7 @@ def check_stream(run_as, name, mode, shots):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--package", default="dev.idroid.panel")
+parser.add_argument("--package", default="io.github.xukai1567.idroid")
 parser.add_argument("--burst", action="store_true", help="request two stills in one write")
 args = parser.parse_args()
 run_as = ["adb", "shell", "-T", "run-as", args.package]

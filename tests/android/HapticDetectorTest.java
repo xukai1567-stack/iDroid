@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package dev.idroid.panel;
+package io.github.xukai1567.idroid;
 
 /** The last actuator record may be followed by silence or by the stream going idle. */
 public final class HapticDetectorTest implements HapticDetector.Sink {

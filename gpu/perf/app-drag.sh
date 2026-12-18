@@ -70,7 +70,7 @@ size=$(wm size | awk '/size: [0-9]+x[0-9]+$/ {s=$NF} END {print s}')
 w=${size%x*}
 h=${size#*x}
 [ "$w" -gt 0 ] && [ "$h" -gt "$w" ] || { echo "Expected portrait dimensions" >&2; exit 1; }
-log() { run-as dev.idroid.panel "$@" files/gpu-host.log; }
+log() { run-as io.github.xukai1567.idroid "$@" files/gpu-host.log; }
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||
         { echo "iDroid lost focus" >&2; exit 1; }

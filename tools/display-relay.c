@@ -4,7 +4,7 @@
 // descriptors they hold, between a host that cannot connect to the app's socket and the app.
 // The host makes a socket pair and runs this as the app's user with one end inherited:
 //
-//   run-as dev.idroid.panel <this> FD
+//   run-as io.github.xukai1567.idroid <this> FD
 //
 // (the app's package carries it as lib/arm64-v8a/libidroidrelay.so, a file any user may run).
 // It connects to the app's socket and ends when either side does.

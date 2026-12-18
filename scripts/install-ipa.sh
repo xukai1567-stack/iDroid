@@ -149,16 +149,16 @@ run_remote() {
   if [ "$mode" = su ]; then
     COPYFILE_DISABLE=1 tar -C "$TMP" -cf - Payload | adb -s "$SERIAL" shell "su -c \"eval \\\"\\\$(echo $b64 | base64 -d)\\\"\""
   else
-    COPYFILE_DISABLE=1 tar -C "$TMP" -cf - Payload | adb -s "$SERIAL" shell "run-as dev.idroid.panel sh -c 'eval \"\$(echo $b64 | base64 -d)\"'"
+    COPYFILE_DISABLE=1 tar -C "$TMP" -cf - Payload | adb -s "$SERIAL" shell "run-as io.github.xukai1567.idroid sh -c 'eval \"\$(echo $b64 | base64 -d)\"'"
   fi
 }
 
 if adb -s "$SERIAL" shell "su -c true" >/dev/null 2>&1; then
-  run_remote su /data/data/dev.idroid.panel/files
-elif adb -s "$SERIAL" shell "run-as dev.idroid.panel true" >/dev/null 2>&1; then
+  run_remote su /data/data/io.github.xukai1567.idroid/files
+elif adb -s "$SERIAL" shell "run-as io.github.xukai1567.idroid true" >/dev/null 2>&1; then
   run_remote run-as files
 else
-  echo "error: neither root (su) nor debuggable app (run-as dev.idroid.panel) is available on $SERIAL" >&2
+  echo "error: neither root (su) nor debuggable app (run-as io.github.xukai1567.idroid) is available on $SERIAL" >&2
   exit 1
 fi
 

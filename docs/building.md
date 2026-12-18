@@ -69,7 +69,7 @@ scripts/demo.sh stop        # stop iOS and the app
 
 What `scripts/demo.sh` does:
 
-- Installs `build/apk/idroid.apk` over `adb` and launches `dev.idroid.panel`.
+- Installs `build/apk/idroid.apk` over `adb` and launches `io.github.xukai1567.idroid`.
 - If the app does not have a root yet, stages one into the app's data directory (the debug
   build is debuggable, so `run-as` can write there): copies the System volume from
   `/data/local/tmp/idroid/root` and creates a fresh Data volume from

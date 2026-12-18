@@ -12,7 +12,7 @@
     <string name="back">Back</string>
     <string name="retry">Check again</string>
 
-    <string name="welcome_title">Welcome to iDroid</string>
+    <string name="welcome_title">Welcome to iDroid Ultimate</string>
     <string name="welcome_body">iDroid runs iOS, the operating system for iPhone, inside this app.</string>
     <string name="welcome_note">The firmware is downloaded from Apple\'s servers and prepared once; you can leave the app meanwhile. It is Apple\'s software: by downloading it you agree to use it under Apple\'s license.</string>
     <string name="welcome_start">Start</string>

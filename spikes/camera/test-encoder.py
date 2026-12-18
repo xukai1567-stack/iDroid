@@ -43,7 +43,7 @@ def record(package, width, height, colors, pause):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--package", default="dev.idroid.panel")
+parser.add_argument("--package", default="io.github.xukai1567.idroid")
 args = parser.parse_args()
 w, h = 1280, 720
 colors = [(81, 90, 240), (145, 54, 34), (41, 240, 110), (235, 128, 128),

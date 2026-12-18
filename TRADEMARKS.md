@@ -8,7 +8,7 @@ law to the name "iDroid" or to the project's picture**.
 
 The picture is the Android robot with an apple on its belly: the app's launcher icon,
 its boot picture and animation, and the website's logo (`tools/gen_logo.py` and what it
-writes, `app/src/dev/idroid/panel/BootAnimation.java`). The Android robot on its own is
+writes, `app/src/io/github/xukai1567/idroid/BootAnimation.java`). The Android robot on its own is
 Google's, shared under the
 [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/);
 anyone may use the robot under that license. What is reserved is the picture as a whole,

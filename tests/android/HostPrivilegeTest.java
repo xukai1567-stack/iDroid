@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package io.github.xukai1567.idroid;
 
 public final class HostPrivilegeTest {
     private static void check(boolean cond, String msg) {

@@ -79,11 +79,11 @@ fi
 # installed: its package carries the relay this user runs as the app's, found at each start of
 # it (an install moves the package). DISPLAY_LINK=0 for the panel link's frames alone.
 DLINK=
-if [ -n "$GPU" ] && [ "${DISPLAY_LINK:-1}" != 0 ] && adb shell pm path dev.idroid.panel 2>/dev/null | grep -q '^package:'; then
+if [ -n "$GPU" ] && [ "${DISPLAY_LINK:-1}" != 0 ] && adb shell pm path io.github.xukai1567.idroid 2>/dev/null | grep -q '^package:'; then
     cat > "$TMP/relay.sh" <<'RELAY'
-P=$(pm path dev.idroid.panel | sed -n 's/^package://p' | head -1)
+P=$(pm path io.github.xukai1567.idroid | sed -n 's/^package://p' | head -1)
 [ -n "$P" ] || exit 4
-exec run-as dev.idroid.panel "${P%/base.apk}/lib/arm64/libidroidrelay.so" "$1"
+exec run-as io.github.xukai1567.idroid "${P%/base.apk}/lib/arm64/libidroidrelay.so" "$1"
 RELAY
     adb push -q "$TMP/relay.sh" $M/relay.sh
     DLINK="--display 'sh $M/relay.sh'"

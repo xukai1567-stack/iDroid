@@ -17,7 +17,7 @@ JAVA = 'public class CpuRefresh {\n static class Context {}\n static class Refre
 class CpuRefreshLimitTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "requires JDK")
     def test_real_selected_rate_helper(self):
-        source=(ROOT/"app/src/dev/idroid/panel/Gpu.java").read_text()
+        source=(ROOT/"app/src/io/github/xukai1567/idroid/Gpu.java").read_text()
         method=block(source,"static int limitedRate(")
         with tempfile.TemporaryDirectory() as d:
             p=Path(d); (p/"CpuRefresh.java").write_text(JAVA.replace("__METHOD__",method))

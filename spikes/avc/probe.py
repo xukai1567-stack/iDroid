@@ -63,7 +63,7 @@ def build_host(tmp, sdk):
     if not jar.is_file() or not d8:
         raise RuntimeError("Install Android SDK Platform 36 and Android SDK Build-Tools")
     subprocess.run(["javac", "--release", "8", "-encoding", "UTF-8", "-cp", jar, "-d", tmp,
-                    ROOT / "app/src/dev/idroid/panel/CameraYuv.java", HERE / "AvcProbe.java"], check=True)
+                    ROOT / "app/src/io/github/xukai1567/idroid/CameraYuv.java", HERE / "AvcProbe.java"], check=True)
     subprocess.run(["java", "-cp", d8, "com.android.tools.r8.D8", "--min-api", "29", "--lib", jar,
                     "--output", tmp, *tmp.rglob("*.class")], check=True)
     return tmp / "classes.dex"
@@ -109,7 +109,7 @@ def device(package, guest, dex):
         subprocess.run([*adb, "shell", "-T", shlex.join(install) + f" < {stage}/avc"], timeout=15, check=True)
         # 在 run-as 之后启动内层 timeout，这样它和客体属于相同 UID。
         command = ["env", "CLASSPATH=" + stage + "/classes.dex", "timeout", "-s", "KILL", "45",
-                   "app_process", "/system/bin", "dev.idroid.panel.AvcProbe",
+                   "app_process", "/system/bin", "io.github.xukai1567.idroid.AvcProbe",
                    "run-as", package, "timeout", "-s", "KILL", "35", kernel, "--root", "files/root",
                    "--panel-port", "0", "--scratch", scratch, tmp[len("files/root"):] + "/avc"]
         result = subprocess.run([*adb, "shell", "-T", shlex.join(command)], timeout=60,
@@ -122,7 +122,7 @@ def device(package, guest, dex):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", default="dev.idroid.panel")
+    parser.add_argument("--package", default="io.github.xukai1567.idroid")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--build-guest", type=Path, help="only build the guest and save it here")
     group.add_argument("--guest", type=Path, help="use a trusted local build of guest.c instead of xcrun")

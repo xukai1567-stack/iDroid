@@ -3,7 +3,7 @@
 
 ## Where does a new setting go?
 
-Give it one home in the Android launcher's [SettingsActivity](../app/src/dev/idroid/panel/SettingsActivity.java).
+Give it one home in the Android launcher's [SettingsActivity](../app/src/io/github/xukai1567/idroid/SettingsActivity.java).
 Its first page lists the categories and each one is a page of its own (a `Page` and its
 method). Group by what the person wants to do. Keep everyday controls first, advanced
 choices in a labelled group below them and feedback within reach without enabling a
@@ -39,7 +39,7 @@ which is also asked of a page restored after the device changed.
   would be shared.
 
 On the **Language** page, **App language** offers the system default
-and the translated languages listed in [AppLanguage](../app/src/dev/idroid/panel/AppLanguage.java);
+and the translated languages listed in [AppLanguage](../app/src/io/github/xukai1567/idroid/AppLanguage.java);
 it changes only this app's interface through wrapped contexts and leaves the guest's
 preferences alone. On iOS, **Guest system language** defaults to **Follow Android**, which
 passes Android's languages to `Locales.apply`; choosing a language there is the only way
@@ -47,7 +47,7 @@ to override the guest's language and region, at the next boot. `Locales.apply` a
 the simple keyboards it names by language and region; Japanese and Chinese input methods
 stay configured in iOS Settings.
 
-The refresh rate row uses the shared [Ui](../app/src/dev/idroid/panel/Ui.java) helper.
+The refresh rate row uses the shared [Ui](../app/src/io/github/xukai1567/idroid/Ui.java) helper.
 
 ```java
 ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
@@ -89,7 +89,7 @@ For example, a translation of the information button goes in
 
 - Keep the keys, formatting arguments, markup and array order. A numbered argument
   can move. A literal percent sign in formatted text is `%%`. Preserve device names
-  such as `iPhone` and `iOS` where [Device.words](../app/src/dev/idroid/panel/Device.java)
+  such as `iPhone` and `iOS` where [Device.words](../app/src/io/github/xukai1567/idroid/Device.java)
   substitutes the selected device. Omit untranslated keys. Avoid copying English
   placeholders into new locales just to reach full coverage.
 - A translation-only PR can cover one feature. Include the locale, tested screens

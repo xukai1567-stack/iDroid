@@ -25,7 +25,7 @@ if [ "${IDROID_TARGET:-shell}" = app ]; then
 else
   timeout 170 bash "$S/boot-gpu.sh" --log frames "$@" 2>&1 | tail -1
 fi
-adb shell 'am start -n dev.idroid.panel/.MainActivity >/dev/null 2>&1'
+adb shell 'am start -n io.github.xukai1567.idroid/.MainActivity >/dev/null 2>&1'
 dsh "i=0; while [ \$i -lt 45 ]; do sleep 2; i=\$((i+1)); n=\$(grep -a -c 'frames:' $IOS_LOG 2>/dev/null); [ \"\${n:-0}\" -ge 8 ] && break; done; sleep 16; echo waited \$i"
 if [ "${IDROID_TARGET:-shell}" = app ]; then
   dsh "cd $D && rm -f ikernel.args; [ ! -e ikernel.args.kept ] || mv ikernel.args.kept ikernel.args"

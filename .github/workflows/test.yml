@@ -177,42 +177,42 @@ jobs:
         run: |
           mkdir -p build/host/java-classes
           javac --release 8 -encoding UTF-8 -Xlint:all -Xlint:-options -d build/host/java-classes \
-            app/src/dev/idroid/panel/PhoneDisplay.java tests/android/PhoneDisplayTest.java \
-            app/src/dev/idroid/panel/SileoBootstrap.java app/src/dev/idroid/panel/SileoDownload.java \
+            app/src/io/github/xukai1567/idroid/PhoneDisplay.java tests/android/PhoneDisplayTest.java \
+            app/src/io/github/xukai1567/idroid/SileoBootstrap.java app/src/io/github/xukai1567/idroid/SileoDownload.java \
             tests/host/SileoBootstrapTest.java \
-            app/src/dev/idroid/panel/PosterCache.java tests/android/PosterCacheTest.java \
-            app/src/dev/idroid/panel/MacDesktop.java tests/android/MacDesktopTest.java \
-            app/src/dev/idroid/panel/ScrollPacing.java tests/android/ScrollPacingTest.java \
-            app/src/dev/idroid/panel/MacKeyMap.java tests/android/MacKeyMapTest.java \
+            app/src/io/github/xukai1567/idroid/PosterCache.java tests/android/PosterCacheTest.java \
+            app/src/io/github/xukai1567/idroid/MacDesktop.java tests/android/MacDesktopTest.java \
+            app/src/io/github/xukai1567/idroid/ScrollPacing.java tests/android/ScrollPacingTest.java \
+            app/src/io/github/xukai1567/idroid/MacKeyMap.java tests/android/MacKeyMapTest.java \
             tests/host/MacKeyMapCharTest.java \
-            app/src/dev/idroid/panel/ExternalTrackpad.java tests/android/ExternalTrackpadTest.java \
-            app/src/dev/idroid/panel/AvcProtocol.java tests/android/AvcProtocolTest.java \
-            app/src/dev/idroid/panel/TorchLinkState.java tests/host/TorchLinkTest.java \
-            app/src/dev/idroid/panel/FirmwareChunkLog.java tests/host/FirmwareChunkLogTest.java \
-            app/src/dev/idroid/panel/FirmwareConnections.java tests/host/FirmwareConnectionsTest.java \
-            app/src/dev/idroid/panel/IpaPayload.java app/src/dev/idroid/panel/IpaSpace.java \
+            app/src/io/github/xukai1567/idroid/ExternalTrackpad.java tests/android/ExternalTrackpadTest.java \
+            app/src/io/github/xukai1567/idroid/AvcProtocol.java tests/android/AvcProtocolTest.java \
+            app/src/io/github/xukai1567/idroid/TorchLinkState.java tests/host/TorchLinkTest.java \
+            app/src/io/github/xukai1567/idroid/FirmwareChunkLog.java tests/host/FirmwareChunkLogTest.java \
+            app/src/io/github/xukai1567/idroid/FirmwareConnections.java tests/host/FirmwareConnectionsTest.java \
+            app/src/io/github/xukai1567/idroid/IpaPayload.java app/src/io/github/xukai1567/idroid/IpaSpace.java \
             tests/host/IpaSpaceTest.java tests/host/IpaPayloadTest.java \
-            app/src/dev/idroid/panel/InstallJobs.java tests/host/InstallJobsTest.java \
-            app/src/dev/idroid/panel/MotionAxes.java tests/host/MotionAxesTest.java \
-            app/src/dev/idroid/panel/BundleAssets.java tests/host/BundleAssetsTest.java \
-            app/src/dev/idroid/panel/FirmwareRange.java tests/host/FirmwareRangeTest.java \
-            app/src/dev/idroid/panel/PanelOutbox.java tests/host/PanelOutboxTest.java \
-            app/src/dev/idroid/panel/VolumeKeys.java tests/android/VolumeKeysTest.java \
-            app/src/dev/idroid/panel/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java \
-            app/src/dev/idroid/panel/IosFileTree.java tests/host/IosFileTreeTest.java \
-            app/src/dev/idroid/panel/SendToAndroidState.java tests/host/SendToAndroidStateTest.java \
-            app/src/dev/idroid/panel/FirmwareStaging.java tests/host/FirmwareStagingTest.java \
-            app/src/dev/idroid/panel/AppCrashes.java tests/android/AppCrashesTest.java \
-            app/src/dev/idroid/panel/GpuCacheKey.java tests/android/GpuCacheKeyTest.java \
-            app/src/dev/idroid/panel/BootWait.java tests/android/BootWaitTest.java \
-            app/src/dev/idroid/panel/BootStats.java tests/android/BootStatsTest.java \
-            app/src/dev/idroid/panel/CameraYuv.java tests/android/CameraYuvTest.java \
-            app/src/dev/idroid/panel/ExitSummary.java tests/android/ExitSummaryTest.java \
-            app/src/dev/idroid/panel/HapticDetector.java tests/android/HapticDetectorTest.java \
-            app/src/dev/idroid/panel/NetworkReport.java tests/android/NetworkReportTest.java \
-            app/src/dev/idroid/panel/UpdateSite.java app/src/dev/idroid/panel/UpdateFeed.java \
+            app/src/io/github/xukai1567/idroid/InstallJobs.java tests/host/InstallJobsTest.java \
+            app/src/io/github/xukai1567/idroid/MotionAxes.java tests/host/MotionAxesTest.java \
+            app/src/io/github/xukai1567/idroid/BundleAssets.java tests/host/BundleAssetsTest.java \
+            app/src/io/github/xukai1567/idroid/FirmwareRange.java tests/host/FirmwareRangeTest.java \
+            app/src/io/github/xukai1567/idroid/PanelOutbox.java tests/host/PanelOutboxTest.java \
+            app/src/io/github/xukai1567/idroid/VolumeKeys.java tests/android/VolumeKeysTest.java \
+            app/src/io/github/xukai1567/idroid/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java \
+            app/src/io/github/xukai1567/idroid/IosFileTree.java tests/host/IosFileTreeTest.java \
+            app/src/io/github/xukai1567/idroid/SendToAndroidState.java tests/host/SendToAndroidStateTest.java \
+            app/src/io/github/xukai1567/idroid/FirmwareStaging.java tests/host/FirmwareStagingTest.java \
+            app/src/io/github/xukai1567/idroid/AppCrashes.java tests/android/AppCrashesTest.java \
+            app/src/io/github/xukai1567/idroid/GpuCacheKey.java tests/android/GpuCacheKeyTest.java \
+            app/src/io/github/xukai1567/idroid/BootWait.java tests/android/BootWaitTest.java \
+            app/src/io/github/xukai1567/idroid/BootStats.java tests/android/BootStatsTest.java \
+            app/src/io/github/xukai1567/idroid/CameraYuv.java tests/android/CameraYuvTest.java \
+            app/src/io/github/xukai1567/idroid/ExitSummary.java tests/android/ExitSummaryTest.java \
+            app/src/io/github/xukai1567/idroid/HapticDetector.java tests/android/HapticDetectorTest.java \
+            app/src/io/github/xukai1567/idroid/NetworkReport.java tests/android/NetworkReportTest.java \
+            app/src/io/github/xukai1567/idroid/UpdateSite.java app/src/io/github/xukai1567/idroid/UpdateFeed.java \
             tests/android/UpdateSiteTest.java tests/android/UpdateFeedTest.java \
-            app/src/dev/idroid/panel/NetworkSummary.java tests/host/NetworkSummaryTest.java
+            app/src/io/github/xukai1567/idroid/NetworkSummary.java tests/host/NetworkSummaryTest.java
           for cls in SileoBootstrapTest PhoneDisplayTest PosterCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest AvcProtocolTest TorchLinkTest FirmwareChunkLogTest \
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
@@ -220,7 +220,7 @@ jobs:
                      OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest AppCrashesTest \
                      BootStatsTest GpuCacheKeyTest BootWaitTest CameraYuvTest ExitSummaryTest HapticDetectorTest NetworkReportTest \
                      UpdateSiteTest UpdateFeedTest NetworkSummaryTest MacKeyMapCharTest; do
-            java -cp build/host/java-classes "dev.idroid.panel.$cls"
+            java -cp build/host/java-classes "io.github.xukai1567.idroid.$cls"
           done
           ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"
           mkdir -p build/host/hidden-classes
@@ -229,11 +229,11 @@ jobs:
           PRIV_CP="$ANDROID_JAR:build/host/hidden-classes:build/host/java-classes"
           for rj in app/libs/runtime/*.jar; do PRIV_CP="$PRIV_CP:$rj"; done
           javac --release 8 -encoding UTF-8 -Xlint:-options -cp "$PRIV_CP" -d build/host/java-classes \
-            app/src/dev/idroid/panel/PrivilegeBinderProvider.java \
-            app/src/dev/idroid/panel/PrivilegeRootServer.java \
-            app/src/dev/idroid/panel/HostPrivilege.java \
+            app/src/io/github/xukai1567/idroid/PrivilegeBinderProvider.java \
+            app/src/io/github/xukai1567/idroid/PrivilegeRootServer.java \
+            app/src/io/github/xukai1567/idroid/HostPrivilege.java \
             tests/android/HostPrivilegeTest.java
-          java -cp "$PRIV_CP" dev.idroid.panel.HostPrivilegeTest
+          java -cp "$PRIV_CP" io.github.xukai1567.idroid.HostPrivilegeTest
 
   build-ikernel:
     needs: plan

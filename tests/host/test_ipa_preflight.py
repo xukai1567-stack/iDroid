@@ -55,7 +55,7 @@ class Installer(unittest.TestCase):
         adb.write_text("""#!/bin/sh
 case "$4" in
   "su -c true") exit 1 ;;
-  "run-as dev.idroid.panel true") exit 0 ;;
+  "run-as io.github.xukai1567.idroid true") exit 0 ;;
   *) cat > "$OUTPUT" ;;
 esac
 """)

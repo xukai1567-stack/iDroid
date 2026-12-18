@@ -9,7 +9,7 @@
         android:shortcutLongLabel="@string/settings_title">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="dev.idroid.panel"
-            android:targetClass="dev.idroid.panel.SettingsActivity" />
+            android:targetPackage="io.github.xukai1567.idroid"
+            android:targetClass="io.github.xukai1567.idroid.SettingsActivity" />
     </shortcut>
 </shortcuts>

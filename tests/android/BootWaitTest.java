@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package dev.idroid.panel;
+package io.github.xukai1567.idroid;
 
 import java.util.concurrent.TimeUnit;
 

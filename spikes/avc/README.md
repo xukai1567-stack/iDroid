@@ -32,7 +32,7 @@ python3 spikes/avc/probe.py --build-guest /tmp/avc
 python3 spikes/avc/probe.py --guest /path/to/avc
 ```
 
-The default package is `dev.idroid.panel`. Use `--package` to select a
+The default package is `io.github.xukai1567.idroid`. Use `--package` to select a
 different debuggable build. The runner uses temporary directories in
 `/data/local/tmp`, the app cache and the guest's `/private/var/tmp`. It
 removes them on exit while ADB is connected. It starts a separate kernel
@@ -54,7 +54,7 @@ ok AVC frames=12
   the entire bounded request before replying over stdin.
 * An ADB shell `app_process` selects a decoder Android identifies as
   hardware accelerated. It checks presentation timestamps and end of stream,
-  and uses [CameraYuv](../../app/src/dev/idroid/panel/CameraYuv.java) to pack
+  and uses [CameraYuv](../../app/src/io/github/xukai1567/idroid/CameraYuv.java) to pack
   each decoded image into NV12, respecting the image plane strides.
 * The guest runs under the app UID. It writes each row at the reported
   stride of a two-plane `420v` IOSurface, unlocks it and locks it for reading.

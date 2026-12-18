@@ -16,7 +16,7 @@ its belly, in the forms it is used in:
                                                 runs in an <img>), in a loop
 
 The shapes, numbers and the story's timing are those of
-app/src/dev/idroid/panel/BootAnimation.java, in its units (the robot's body 168 wide,
+app/src/io/github/xukai1567/idroid/BootAnimation.java, in its units (the robot's body 168 wide,
 x = 0 its middle); change them there and here together.
 
 usage: uv run tools/gen_logo.py      (from anywhere; writes into the repository)
@@ -25,7 +25,7 @@ import math
 import os
 import re
 
-GREEN, WHITE = "#3DDC84", "#F5F5F7"
+GREEN, WHITE = "#8B5CF6", "#F5F5F7"
 
 # The robot.
 HALF, BODY_TOP, BOTTOM, CORNER, HEAD_Y = 84, -44, 74, 34, -52
