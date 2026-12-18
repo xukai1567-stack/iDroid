@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9E=AB=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B?=
+ <cnmsgkqing@hotmail.com>
+Date: Thu, 17 Dec 2026 11:25:01 +0000
+Subject: [PATCH] test: preserve alpha reference bits without enabling alpha
+ testing
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep the camera selector repair on the existing 0x102b wire. Assert raw float forwarding and rejection of each short body, and read back the normal platform pipeline at references both below and above its alpha. The existing runtime private-alpha pixel test owns enabled Greater and per-encoder defaults. No runtime product or wire change.
+
+Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
+Upstream-Status: Pending
+Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+---
+ .../src/rt_platform/render.rs                 | 67 +++++++++++++++++++
+ .../reims-vgpu/src/graphics/decode/render.rs  | 47 +++++++++++++
+ 2 files changed, 114 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+index 4a100cdbd4672982c92783370a7ad64f96bab5e6..4176ddace361d6fe7ecaed1bb98d5c5a0561a0ad 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+@@ -2849,6 +2849,73 @@ mod tests {
+         assert_eq!(drawn(&fixed, vec![strided(&[24])]), every(green));
+     }
+ 
++    /// Setting an alpha reference is not an alpha-test enable. A normal platform pipeline keeps
++    /// drawing its alpha-0.6 triangle, including at references above 0.6, before and after binds.
++    /// The private enabled/Greater comparison and encoder-default reference are tested by rt's
++    /// `every_device_alpha_tests_against_the_encoder_s_reference`.
++    #[test]
++    fn an_alpha_reference_does_not_enable_testing_on_an_ordinary_pipeline_on_vulkan() {
++        let platform = RtPlatform::new();
++        let device = platform.system_default_device().expect("a Vulkan runtime device");
++        let on = OnFault::Return;
++        let queue = device.new_command_queue().expect("a command queue");
++        let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
++        let buffer = shared(&device, &vertices(&[[0, 255, 0, 153]]));
++        let target = device
++            .new_texture(
++                on,
++                &platform.texture_descriptor(&TextureDesc {
++                    width: 4,
++                    height: 4,
++                    usage: 5,
++                    ..TextureDesc::default()
++                }),
++            )
++            .expect("never a raise")
++            .expect("a render target");
++        for reference in [None, Some(0.0), Some(0.25), Some(0.75), Some(1.0)] {
++            let commands = queue.command_buffer(on).expect("never a raise").expect("a command buffer");
++            let encoder = commands
++                .render_encoder(on, &pass(&target, 2))
++                .expect("never a raise")
++                .expect("a render encoder");
++            let set_reference = || {
++                if let Some(reference_value) = reference {
++                    assert_eq!(
++                        encoder.encode(on, RenderCmd::SetAlphaTestReferenceValue { reference_value }),
++                        Ok(Encoded::RECORDED)
++                    );
++                }
++            };
++            set_reference();
++            for cmd in [
++                RenderCmd::SetRenderPipelineState { pipeline_state: Some(&state) },
++                RenderCmd::SetVertexBuffer { buffer: Some(&buffer), offset: 0, index: 0 },
++            ] {
++                assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
++            }
++            set_reference();
++            for cmd in [
++                RenderCmd::DrawPrimitives {
++                    primitive_type: TRIANGLE,
++                    vertex_start: 0,
++                    vertex_count: 3,
++                },
++                RenderCmd::EndEncoding,
++            ] {
++                assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
++            }
++            assert_eq!(commands.commit(on), Ok(()));
++            assert_eq!(commands.wait_until_completed(on), Ok(()));
++            assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
++            let mut pixels = [0u8; 64];
++            target.read_pixels(&mut pixels, 16);
++            for (index, pixel) in pixels.chunks_exact(4).enumerate() {
++                assert_eq!(pixel, [0, 255, 0, 153], "reference {reference:?}, texel {index}");
++            }
++        }
++    }
++
+     /// Render encoders clear, load and store their pass's attachment, draw through a pipeline
+     /// state and a vertex buffer bound to them, and write their draws' visibility results; what
+     /// rt has no form of is counted as its piece, what Metal's validation stops as Metal's
+diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
+index 8ebec6d1e1f501ee9f0d7092ae588092bd15903e..d3724827c18e9cfd299e8dd03867f41e39ad1aa6 100644
+--- a/crates/reims-vgpu/src/graphics/decode/render.rs
++++ b/crates/reims-vgpu/src/graphics/decode/render.rs
+@@ -3825,6 +3825,53 @@ mod tests {
+         assert_eq!(sent, [(0, 24), (1, 8), (0, 8), (2, 16), (0, 16), (0, 16)]);
+     }
+ 
++    /// The private alpha reference crosses the wire as an unchanged `float`, not a Boolean,
++    /// integer, or pre-clamped value. Even the sign of zero and a NaN's payload reach rt; rt
++    /// owns the comparison's conversion. A truncated body sends nothing.
++    #[test]
++    fn an_alpha_test_reference_keeps_its_float_bits_and_requires_its_whole_body() {
++        let (p, dec) = setup();
++        let (_cb, enc) = encoder(&p);
++        let tag = RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE;
++        for bits in [
++            0.0f32.to_bits(),
++            (-0.0f32).to_bits(),
++            0.25f32.to_bits(),
++            0.75f32.to_bits(),
++            1.0f32.to_bits(),
++            f32::INFINITY.to_bits(),
++            f32::NEG_INFINITY.to_bits(),
++            0x7fc1_2345,
++        ] {
++            let body = RgfxOpSetAlphaTestReferenceValue {
++                reference_value_bits: bits,
++                reserved_04: 0,
++            };
++            let mark = p.call_log().mark();
++            assert!(decode_op(tag, body.as_bytes(), &dec, &enc, &no_pass(), ON).unwrap());
++            let calls = p.call_log().since(mark);
++            assert_eq!(calls.len(), 1);
++            assert_eq!(calls[0].sel, "setAlphaTestReferenceValue:");
++            match calls[0].args[..] {
++                [Arg::F32(value)] => assert_eq!(value.to_bits(), bits),
++                ref args => panic!("{args:?}"),
++            }
++        }
++        let body = RgfxOpSetAlphaTestReferenceValue {
++            reference_value_bits: 0.75f32.to_bits(),
++            reserved_04: 0,
++        };
++        assert_eq!(body.as_bytes().len(), 8);
++        for length in 0..body.as_bytes().len() {
++            let mark = p.call_log().mark();
++            assert!(
++                decode_op(tag, &body.as_bytes()[..length], &dec, &enc, &no_pass(), ON).is_err(),
++                "a body of only {length} bytes"
++            );
++            assert!(p.call_log().since(mark).is_empty());
++        }
++    }
++
+     /// A body too short for its op faults the exec, and no command is sent.
+     #[test]
+     fn a_short_body_faults() {
