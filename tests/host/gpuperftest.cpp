@@ -253,7 +253,8 @@ void test_placement_scan() {
   for (const auto& n : fake.nices) placed.push_back(n.first);
   check(placed == std::vector<int32_t>({101, 102, 104, 105, 106}),
         "the frame threads are the five of the seven");
-  check(fake.nices.size() == 5, "and only they are placed");
+  check(fake.nices.size() == 5,
+        "ambiguous reims-vgpu.grap stays untouched; only frame threads are placed");
   // Read through `placed` rather than by index into `nices`: a wrong count above must not turn the
   // checks below into an out-of-bounds read that hides it.
   check(placed.size() == 5 && placed.front() == 101 && placed.back() == 106,
@@ -320,9 +321,10 @@ void test_late_frame_workers() {
   check(perf.refresh_due(0), "fast pictures request a scan even without swap timing");
   check(fake.scans == 1, "the present thread does not scan");
   perf.apply_placement();
-  check(fake.scans == 2 && fake.nices.size() == 3 && fake.pins.size() == 3 &&
-            fake.nices[1] == std::make_pair(102, -8) && fake.nices[2] == std::make_pair(103, -8),
-        "late ring and lane workers get render priority, the compiler keeps its own");
+  check(fake.scans == 2 && fake.nices.size() == 4 && fake.pins.size() == 3 &&
+            fake.nices[1] == std::make_pair(102, -8) && fake.nices[2] == std::make_pair(103, -8) &&
+            fake.nices[3] == std::make_pair(104, GpuPerf::kCompileNice),
+        "late ring and lane workers get render priority, the compiler gets background priority unpinned");
 
   fake.threads[1] = {105, "rvg-ring0-0"};
   requests = 0;
@@ -334,7 +336,7 @@ void test_late_frame_workers() {
   fake.now += milliseconds(20);
   check(perf.refresh_due(4000000), "a sustained animation checks again after half a second");
   perf.apply_placement();
-  check(fake.nices.size() == 4 && fake.nices.back().first == 105,
+  check(fake.nices.size() == 5 && fake.nices.back().first == 105,
         "the replacement worker is placed once");
 }
 
@@ -1213,6 +1215,63 @@ void test_managed_affinity_recycled_tids_and_client_rename() {
   }
 }
 
+void test_compile_thread_deprioritized() {
+  Fake fake;
+  g = &fake;
+  // Two-prime-core SoC (e.g. SM8750: 6x 3.53 GHz + 2x 4.47 GHz): no P-core pinning, but frame
+  // threads still get nice -8 and compile workers get nice +4 without pinning.
+  fake.policies = {{3532800, {0, 1, 2, 3, 4, 5}}, {4473600, {6, 7}}};
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.threads = {{201, "m2v-submit"}, {202, "rvg-compile-0"}, {203, "rvg-compile-5"},
+                  {204, "reims-vgpu.grap"}, {205, "rvg-views-age"}};
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  check(!perf.has_p_cores(), "2-of-8 prime cluster disables P-core pinning");
+  fake.now = std::chrono::steady_clock::time_point(std::chrono::seconds(30));
+  perf.apply_placement();
+  check(fake.pins.empty(), "neither frame nor compile threads are pinned on 2-prime SoC");
+  check(fake.nices == std::vector<std::pair<int32_t, int>>({
+                          {201, -8},
+                          {202, GpuPerf::kCompileNice},
+                          {203, GpuPerf::kCompileNice},
+                      }),
+        "rvg-compile-* get nice +4, frame threads get nice -8, ambiguous reims-vgpu.grap and age timers stay untouched");
+  // Next scan does not re-apply nice to unchanged compile threads, and a worker initially seen as
+  // ambiguous reims-vgpu.grap gets render priority once renamed to rvg-lane-0.
+  fake.threads[3].comm = "rvg-lane-0";
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(fake.nices.size() == 4 && fake.nices.back() == std::make_pair(204, -8),
+        "renamed rvg-lane-0 gets render priority and unchanged compile threads are not re-niced");
+}
+
+void test_compile_thread_refusal() {
+  Fake fake;
+  g = &fake;
+  fake.policies = {{3532800, {0, 1, 2, 3, 4, 5}}, {4473600, {6, 7}}};
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.threads = {{301, "rvg-compile-0"}};
+  fake.refuse_nice = true;
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  fake.now = std::chrono::steady_clock::time_point(std::chrono::seconds(40));
+  for (int i = 0; i < 4; ++i) {
+    fake.now += std::chrono::milliseconds(500);
+    perf.apply_placement();
+  }
+  check(fake.nices.size() == 4, "refused background nice is retried on each scan");
+  check(logged("the CPU placement: the background priority for rvg-compile-0 (1) on tid 301 "
+               "was refused; the next scan tries it again") == 1,
+        "refused background nice is logged once per tid/comm with errno");
+  fake.refuse_nice = false;
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  fake.now += std::chrono::milliseconds(500);
+  perf.apply_placement();
+  check(fake.nices.size() == 5 && fake.nices.back() == std::make_pair(301, GpuPerf::kCompileNice),
+        "once background nice succeeds it is recorded and not retried again");
+}
+
 }  // namespace
 
 int main() {
@@ -1240,6 +1299,8 @@ int main() {
   test_staged_cpu_recovery_while_unpinned();
   test_boost_tid_serialized_with_scan();
   test_managed_affinity_recycled_tids_and_client_rename();
+  test_compile_thread_deprioritized();
+  test_compile_thread_refusal();
   printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
   return failures != 0;
 }
