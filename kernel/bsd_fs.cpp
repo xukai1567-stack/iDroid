@@ -2590,13 +2590,22 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       uint32_t nfds = static_cast<uint32_t>(a[1]);
       if (nfds > 4096) { *out = Sys::fail(d::EINVAL_); return true; }
       struct pollfd* gfds = gp<struct pollfd>(a[0]);
-      std::vector<struct pollfd> fds(gfds, gfds + nfds);
-      for (auto& f : fds) f.events = static_cast<short>((f.events & 0x3f) | ((f.events & 0xc0) ? POLLIN : 0));
+      struct pollfd stack_fds[64];
+      std::vector<struct pollfd> heap_fds;
+      struct pollfd* fds = stack_fds;
+      if (nfds > 64) {
+        heap_fds.resize(nfds);
+        fds = heap_fds.data();
+      }
+      for (uint32_t i = 0; i < nfds; ++i) {
+        fds[i] = gfds[i];
+        fds[i].events = static_cast<short>((fds[i].events & 0x3f) | ((fds[i].events & 0xc0) ? POLLIN : 0));
+      }
       const int timeout = static_cast<int>(a[2]);
       int r;
       {
         threads::BlockingGuard bg(timeout != 0);
-        r = poll(fds.data(), nfds, timeout);
+        r = poll(fds, nfds, timeout);
       }
       if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
       for (uint32_t i = 0; i < nfds; ++i) {
@@ -2618,14 +2627,6 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       bool ps = n == B_pselect || n == B_pselect_nocancel;
       uint8_t* sets[3] = {a[1] ? gp<uint8_t>(a[1]) : nullptr, a[2] ? gp<uint8_t>(a[2]) : nullptr,
                           a[3] ? gp<uint8_t>(a[3]) : nullptr};
-      static const short kEv[3] = {POLLIN, POLLOUT, POLLPRI};
-      std::vector<struct pollfd> fds;
-      for (int fd = 0; fd < nd; ++fd) {
-        short ev = 0;
-        for (int k = 0; k < 3; ++k)
-          if (sets[k] && (sets[k][fd / 8] >> (fd % 8) & 1)) ev |= kEv[k];
-        if (ev) fds.push_back({fd, ev, 0});
-      }
       int timeout = -1;
       if (a[4]) {
         int64_t sec;
@@ -2633,19 +2634,45 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         int64_t sub = 0;
         if (ps) memcpy(&sub, gp<uint8_t>(a[4]) + 8, 8);
         else { int32_t us; memcpy(&us, gp<uint8_t>(a[4]) + 8, 4); sub = int64_t{us} * 1000; }
-        int64_t ms = sec * 1000 + (sub + 999999) / 1000000;
-        timeout = ms > INT32_MAX ? INT32_MAX : static_cast<int>(ms);
+        if (sec < 0 || sub < 0 || sub >= 1000000000ll) { *out = Sys::fail(d::EINVAL_); return true; }
+        if (sec > INT32_MAX / 1000) {
+          timeout = INT32_MAX;
+        } else {
+          int64_t ms = sec * 1000 + (sub + 999999) / 1000000;
+          timeout = ms > INT32_MAX ? INT32_MAX : static_cast<int>(ms);
+        }
       }
+      static const short kEv[3] = {POLLIN, POLLOUT, POLLPRI};
+      struct pollfd stack_fds[64];
+      std::vector<struct pollfd> heap_fds;
+      uint32_t nfds = 0;
+      auto push_fd = [&](int fd, short ev) {
+        if (nfds < 64 && heap_fds.empty()) {
+          stack_fds[nfds++] = {fd, ev, 0};
+        } else {
+          if (heap_fds.empty()) heap_fds.assign(stack_fds, stack_fds + nfds);
+          heap_fds.push_back({fd, ev, 0});
+          ++nfds;
+        }
+      };
+      for (int fd = 0; fd < nd; ++fd) {
+        short ev = 0;
+        for (int k = 0; k < 3; ++k)
+          if (sets[k] && (sets[k][fd / 8] >> (fd % 8) & 1)) ev |= kEv[k];
+        if (ev) push_fd(fd, ev);
+      }
+      struct pollfd* fds = heap_fds.empty() ? stack_fds : heap_fds.data();
       int r;
       {
         threads::BlockingGuard bg(timeout != 0);
-        r = poll(fds.data(), fds.size(), timeout);
+        r = poll(fds, nfds, timeout);
       }
       if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
       for (int k = 0; k < 3; ++k)
         if (sets[k]) memset(sets[k], 0, (static_cast<size_t>(nd) + 31) / 32 * 4);
       int ready = 0;
-      for (auto& f : fds) {
+      for (uint32_t i = 0; i < nfds; ++i) {
+        auto& f = fds[i];
         if (f.revents & POLLNVAL) { *out = Sys::fail(d::EBADF_); return true; }
         for (int k = 0; k < 3; ++k) {
           // An error or hangup makes the descriptor readable and writable, as select reports it.
