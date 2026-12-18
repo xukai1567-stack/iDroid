@@ -126,10 +126,11 @@ static bool g_swap_blocked = false;
 static bool g_swap_release = false;
 
 namespace gpu {
-bool available = false, excluded = false;
+bool available = false, excluded = false, hosted = false;
 bool present() { return available; }
+bool has_host() { return hosted; }
 bool kept_from(const char* name) { return excluded && !strcmp(name, "cameracaptured"); }
-bool kept_from_here() { return false; }
+bool kept_from_here() { return excluded; }
 int32_t open(uint32_t) { return 0; }
 void close(uint32_t) {}
 // Echo the first and last scalar and a short, unaligned structure. Deliberately
@@ -316,7 +317,8 @@ uint64_t trap(uint32_t, const uint64_t*) { return 0; }
 }  // namespace iosurface
 
 namespace scaler {
-int32_t method(uint32_t, const std::string&) { return 0; }
+static int transfers;
+int32_t method(uint32_t, const std::string&) { ++transfers; return 0; }
 bool knows(const iosurface::Props&) { return false; }
 void copy(const iosurface::Props&, const uint8_t*, Rect, const iosurface::Props&, uint8_t*, Box, uint32_t, bool) {}
 }  // namespace scaler
@@ -813,6 +815,50 @@ static mig::ReplySpec call_method(uint64_t conn, uint32_t selector, const std::v
   mig::ReplySpec out;
   if (!iokit::serve(mig::Kobj::kIoConnect, rq, out)) out.ret = 0x7fffffff;
   return out;
+}
+
+static void test_scaler_host_fallbacks() {
+  constexpr int32_t unsupported = static_cast<int32_t>(0xe00002c7);
+  constexpr uint32_t event = 0x3001;
+  std::string match;
+  putCStr(match, "<dict><key>IOProviderClass</key><string>AppleM2ScalerCSCDriver</string></dict>");
+  const auto node = ask_port(2873, mig::Kobj::kIoObject, 0, match);
+  const auto driver = node == ~0ull ? ~0ull : ask_port(2862, mig::Kobj::kIoObject, node, std::string(4, 0));
+  expect("open CPU scaler fallback fixture", driver != ~0ull, 1);
+  if (driver == ~0ull) return;
+  auto call = [&](uint64_t scalar, const std::string& bytes, size_t count = 1) {
+    std::vector<uint64_t> scalars(count, 0);
+    if (!scalars.empty()) scalars.back() = scalar;
+    return call_method(driver, 1, scalars, bytes.data(), bytes.size(), 0).ret;
+  };
+  const int before = scaler::transfers;
+  std::string transfer(0x1b0, 0);
+  strcpy(g_exe_path, "/usr/libexec/backboardd");
+  expect("CPU-only backboardd", call(0, transfer), 0);
+  gpu::available = true;
+  expect("record-only backboardd stays on CPU", call(0, transfer), 0);
+  expect("record-only still rejects shared events", call(event, transfer), unsupported);
+  gpu::hosted = true;
+  expect("live Metal backboardd falls back", call(0, transfer), unsupported);
+  gpu::hosted = false;
+  expect("exited host allows event-free CPU transfer", call(0, transfer), 0);
+  expect("exited host still rejects shared events", call(event, transfer), unsupported);
+  expect("unsupported extended transfer", call(0, transfer + "more"), unsupported);
+  expect("event in final scalar slot", call(event, transfer, 16), unsupported);
+  expect("oversized scalar list rejected", call(0, transfer, 17), unsupported);
+  gpu::hosted = true;
+  gpu::excluded = true;
+  expect("excluded backboardd stays on CPU", call(0, transfer), 0);
+  gpu::excluded = false;
+  strcpy(g_exe_path, "/usr/libexec/backboardd-helper");
+  expect("only exact basename matches", call(0x4001, transfer), 0);
+  expect("scalar GPU event", call(event, transfer), unsupported);
+  memcpy(transfer.data() + 0x1ac, &event, 4);
+  expect("last in-band GPU event", call(0, transfer), unsupported);
+  expect("only supported requests reached CPU scaler", scaler::transfers - before, 5);
+  gpu::hosted = false;
+  gpu::available = false;
+  g_exe_path[0] = 0;
 }
 
 static void* alloc_guest_ool(size_t size) {
@@ -1587,6 +1633,12 @@ int main() {
       {"name", Val("IOResources")}, {"class", Val("IOResources")}, {"id", Val(12)}, {"planes", Val(1)},
       {"chain", Val::arrOf({Val("IOResources"), Val("IOService")})},
   });
+  Val scaler = Val::dictOf({
+      {"name", Val("AppleM2ScalerCSCDriver")}, {"class", Val("AppleM2ScalerCSCDriver")},
+      {"chain", Val::arrOf({Val("AppleM2ScalerCSCDriver"), Val("IOService")})},
+      {"id", Val(13)}, {"planes", Val(1)}, {"props", Val::dictOf({})},
+      {"children", Val::arrOf({})},
+  });
   Val rootVal = Val::dictOf({
       {"name", Val("Root")},
       {"class", Val("IORegistryEntry")},
@@ -1594,7 +1646,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources})},
+      {"children", Val::arrOf({service, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -2422,6 +2474,7 @@ int main() {
            !sendSerialized(xml("<string>4.0</string>")) && !iosurface::g_last_surface_props.planes[0].ext_left, 1);
   }
 
+  test_scaler_host_fallbacks();
   test_package_service(root);
 
   std::string rm = std::string("rm -rf ") + root;

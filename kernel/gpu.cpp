@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,7 @@
 #include "log.h"
 #include "memobj.h"
 #include "path.h"
+#include "pidfd.h"
 #include "shm.h"
 #include "vm.h"
 
@@ -194,6 +196,9 @@ bool adopt(const char* from, const std::vector<uint8_t>& bytes) {
 
 // The host's socket, "" for none. Set before the first fork.
 std::string g_host;
+// The handshake peer is shared by this boot's clients, including forked children.
+int g_host_pidfd = -1;
+pid_t g_host_pid = -1;
 
 // Connections of no client's, for surface and shared event calls from any thread: one a call
 // or batch in flight, kept for the next. A fork's child has none of its parent's.
@@ -674,6 +679,19 @@ bool use_host(const char* socket_path) {
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   const bool ok = exchange(fd, rq, nullptr, rp, bytes) && rp.result == 0 && adopt(socket_path, bytes);
+  ucred peer{};
+  socklen_t len = sizeof peer;
+  if (ok && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.pid > 0) {
+    g_host_pid = peer.pid;
+    // Guest CLOEXEC_DEFAULT cleanup closes unnamed low descriptors on spawn.
+    const int pfd = pidfd::open(peer.pid);
+    if (pfd >= fileport::kPrivate) {
+      g_host_pidfd = pfd;
+    } else if (pfd >= 0) {
+      g_host_pidfd = fcntl(pfd, F_DUPFD_CLOEXEC, fileport::kPrivate);
+      ::close(pfd);  // On failure has_host() uses the handshake PID.
+    }
+  }
   ::close(fd);
   if (!ok) {
     logf("ikernel: --gpu %s: the host gave no device", socket_path);
@@ -684,6 +702,17 @@ bool use_host(const char* socket_path) {
 }
 
 bool present() { return g_present; }
+bool is_host_pidfd(int fd) { return fd >= 0 && fd == g_host_pidfd; }
+bool has_host() {
+  if (!g_present || g_host.empty() || g_host_pid <= 0) return false;
+  if (g_host_pidfd < 0) return kill(g_host_pid, 0) == 0 || errno == EPERM;
+  pollfd peer{g_host_pidfd, POLLIN, 0};
+  int n;
+  do {
+    n = poll(&peer, 1, 0);
+  } while (n < 0 && errno == EINTR);
+  return n == 0;
+}
 
 uint32_t surface_row_alignment() { return g_surface_rows; }
 

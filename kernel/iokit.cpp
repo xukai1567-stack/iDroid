@@ -4038,17 +4038,22 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // while main-display YCbCr composition uses Composer::shown directly and --gpu-not
         // backboardd retains CPU scaler transfers).
         const char* exe_base = strrchr(g_exe_path, '/');
-        bool has_event_port = gpu::present() && !gpu::kept_from_here() &&
-                              strcmp(exe_base ? exe_base + 1 : g_exe_path, "backboardd") == 0;
-        if (!has_event_port) {
-          for (uint64_t s : scalars) {
-            if (s && s <= 0xffffffffu && swap_event_name(static_cast<uint32_t>(s))) {
-              has_event_port = true;
-              break;
-            }
+        // Unknown extensions may carry events. Never scan an arbitrary out-of-line body.
+        constexpr size_t kTransferSize = 0x1b0;
+        if (scalars.size() > 16 || (selector == 1 && inband.size() > kTransferSize) ||
+            (strcmp(exe_base ? exe_base + 1 : g_exe_path, "backboardd") == 0 &&
+             !gpu::kept_from_here() && gpu::has_host())) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
+        bool has_event_port = false;
+        for (uint64_t s : scalars) {
+          if (s && s <= 0xffffffffu && swap_event_name(static_cast<uint32_t>(s))) {
+            has_event_port = true;
+            break;
           }
         }
-        if (!has_event_port && selector == 1 && inband.size() >= 0x1b0) {
+        if (!has_event_port && selector == 1 && inband.size() == kTransferSize) {
           for (size_t o = 0x70; o + 4 <= inband.size(); o += 4) {
             uint32_t w = 0;
             memcpy(&w, inband.data() + o, 4);
