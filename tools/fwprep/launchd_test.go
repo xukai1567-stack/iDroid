@@ -1723,9 +1723,9 @@ func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 
 // TestRefreshMacLaunchdPrunesOnce verifies that `fwprep job` re-prunes an older macOS root
 // from its .orig backup under Android's umask 0077, strips newly disabled daemons/agents
-// (including daemon-side PowerUIAgent, replayd, and axassetsd), restores on-demand services,
-// removes legacy desktop backdrop helper files and jobs, stamps .launchd.pruned, and skips
-// subsequent runs once current.
+// (including daemon-side PowerUIAgent, replayd, and axassetsd), keeps the host Wi-Fi bridge's
+// airportd triggers, restores on-demand services, removes legacy desktop backdrop helper files
+// and jobs, stamps .launchd.pruned, and skips subsequent runs once current.
 func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 	for _, previous := range []string{"mac-7", "mac-8", "mac-9"} {
 		t.Run(previous, func(t *testing.T) { checkMacLaunchdUpgrade(t, previous) })
@@ -1923,8 +1923,8 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	airport, _ := lds[airportPath].(map[string]any)
 	services, _ := airport["MachServices"].(map[string]any)
 	if services["com.apple.corewlan-xpc"] != true || services["com.apple.airportd"] != true ||
-		airport["KeepAlive"] != nil || airport["RunAtLoad"] != nil || airport["LaunchEvents"] != nil {
-		t.Errorf("expected on-demand CoreWLAN service, got %v", airport)
+		airport["KeepAlive"] == nil || airport["LaunchEvents"] == nil {
+		t.Errorf("expected CoreWLAN service with the host Wi-Fi bridge triggers, got %v", airport)
 	}
 	var fileJob map[string]any
 	if b, err := os.ReadFile(filepath.Join(root, airportPath)); err != nil {
@@ -1945,6 +1945,9 @@ func checkMacLaunchdUpgrade(t *testing.T, previous string) {
 	}
 	if lds["/System/Library/LaunchDaemons/com.apple.WindowServer.plist"] == nil {
 		t.Error("WindowServer was unexpectedly removed")
+	}
+	if lds["/System/Library/LaunchDaemons/com.apple.airportd.plist"] == nil {
+		t.Error("airportd was unexpectedly removed")
 	}
 	pd, _ := lds["/System/Library/LaunchDaemons/com.apple.powerd.plist"].(map[string]any)
 	if pd == nil {
@@ -3503,5 +3506,139 @@ func TestAlertDaemonsStartWithTheSystem(t *testing.T) {
 		if l == "com.apple.liveactivitiesd" || l == "com.apple.remindd" || l == "com.apple.mobiletimerd" {
 			t.Errorf("%s is disabled", l)
 		}
+	}
+}
+
+// TestRefreshMacLaunchdEnablesMacWifiStack verifies the upgrade path for roots pruned before
+// the Android Wi-Fi bridge was enabled for macOS: airportd and WiFiAgent live only in .orig
+// and must regain their original triggers.
+func TestRefreshMacLaunchdEnablesMacWifiStack(t *testing.T) {
+	if macDisabledDaemons["com.apple.airportd"] {
+		t.Fatal("airportd must not be disabled: macOS Wi-Fi status needs it")
+	}
+	if !macCoreDaemons["com.apple.airportd"] {
+		t.Fatal("airportd should keep its IO80211Controller LaunchEvents")
+	}
+	if !macCoreAgents["com.apple.wifi.WiFiAgent"] {
+		t.Fatal("WiFiAgent should keep its wifi-watch KeepAlive")
+	}
+
+	root := t.TempDir()
+	for _, rel := range []string{
+		"System/Library/xpc",
+		"System/Library/LaunchDaemons",
+		"System/Library/LaunchDaemons.orig",
+		"System/Library/LaunchAgents",
+		"System/Library/LaunchAgents.orig",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, program := range []string{
+		"usr/libexec/airportd",
+		"System/Library/CoreServices/WiFiAgent.app/Contents/MacOS/WiFiAgent",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(program)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, program), []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	airportd := map[string]any{
+		"Label":     "com.apple.airportd",
+		"Program":   "/usr/libexec/airportd",
+		"KeepAlive": map[string]any{"Crashed": true},
+		"LaunchEvents": map[string]any{
+			"com.apple.iokit.matching": map[string]any{
+				"com.apple.wifi.controller": map[string]any{
+					"IOMatchLaunchStream": true,
+					"IOProviderClass":     "IO80211Controller",
+				},
+			},
+		},
+		"MachServices": map[string]any{"com.apple.airportd": true},
+	}
+	rawAirportd, err := plist.Marshal(airportd, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchDaemons.orig/com.apple.airportd.plist"),
+		rawAirportd, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	wifiAgent := map[string]any{
+		"Label":        "com.apple.wifi.WiFiAgent",
+		"Program":      "/System/Library/CoreServices/WiFiAgent.app/Contents/MacOS/WiFiAgent",
+		"KeepAlive":    map[string]any{"PathState": map[string]any{"/private/var/run/wifi": true}},
+		"MachServices": map[string]any{"com.apple.wifi.WiFiAgent": true},
+	}
+	rawAgent, err := plist.Marshal(wifiAgent, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchAgents.orig/com.apple.wifi.WiFiAgent.plist"),
+		rawAgent, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	origCache := map[string]any{"LaunchDaemons": map[string]any{
+		"/System/Library/LaunchDaemons/com.apple.airportd.plist":      airportd,
+		"/System/Library/LaunchAgents/com.apple.wifi.WiFiAgent.plist": wifiAgent,
+	}}
+	if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist.orig"), origCache); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist"),
+		map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned"),
+		[]byte("mac-11\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshMacLaunchd(root); err != nil {
+		t.Fatalf("refreshMacLaunchd: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned")); err != nil ||
+		string(b) != macLaunchdPruneVersion {
+		t.Fatalf("stamp = %q (%v), want %q", b, err, macLaunchdPruneVersion)
+	}
+	for path, want := range map[string][]byte{
+		"System/Library/LaunchDaemons/com.apple.airportd.plist":      rawAirportd,
+		"System/Library/LaunchAgents/com.apple.wifi.WiFiAgent.plist": rawAgent,
+	} {
+		got, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil {
+			t.Fatalf("%s not restored: %v", path, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s lost its original triggers", path)
+		}
+	}
+	rawCache, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/launchd.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(rawCache, &doc); err != nil {
+		t.Fatal(err)
+	}
+	lds, _ := doc["LaunchDaemons"].(map[string]any)
+	for _, key := range []string{
+		"/System/Library/LaunchDaemons/com.apple.airportd.plist",
+		"/System/Library/LaunchAgents/com.apple.wifi.WiFiAgent.plist",
+	} {
+		job, _ := lds[key].(map[string]any)
+		if job == nil {
+			t.Fatalf("%s missing from launchd.plist", key)
+		}
+		if job["KeepAlive"] == nil {
+			t.Fatalf("%s lost KeepAlive", key)
+		}
+	}
+	if job, _ := lds["/System/Library/LaunchDaemons/com.apple.airportd.plist"].(map[string]any); job["LaunchEvents"] == nil {
+		t.Fatal("airportd lost its IO80211Controller LaunchEvents")
 	}
 }

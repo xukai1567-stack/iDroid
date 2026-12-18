@@ -117,6 +117,11 @@ enum Device {
         return this == PHONE || this == PAD;
     }
 
+    /** Whether Android's Wi-Fi state feeds this guest's Wi-Fi UI (iOS wifid, macOS airportd). */
+    boolean wifiBridge() {
+        return ios() || this == MAC;
+    }
+
     /** The device tree's file name (the download keeps the base name). */
     String deviceTree() {
         return members[0].substring(members[0].lastIndexOf('/') + 1);
