@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AudioEffect;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -177,9 +179,25 @@ final class MicLink {
         }
     }
 
+    // 游戏会把自身音效从扬声器播出，不加回声消除时麦克风会把它一起录回客体。
+    // 平台不支持或创建失败时静默降级为无消除的原始录音。
+    private static AcousticEchoCanceler echoCanceller(AudioRecord recorder) {
+        if (!AcousticEchoCanceler.isAvailable()) return null;
+        AcousticEchoCanceler echo = null;
+        try {
+            echo = AcousticEchoCanceler.create(recorder.getAudioSessionId());
+            if (echo != null && echo.setEnabled(true) == AudioEffect.SUCCESS) return echo;
+        } catch (RuntimeException e) {
+            Log.w("MicLink", "Echo canceller unavailable", e);
+        }
+        if (echo != null) echo.release();
+        return null;
+    }
+
     private void serveDemand() throws Exception {
         FileDescriptor demand = null, pcm = null;
         AudioRecord recorder = null;
+        AcousticEchoCanceler echo = null;
         FileDescriptor[] wake;
         synchronized (gate) {
             if (worker != Thread.currentThread()) return;
@@ -208,6 +226,10 @@ final class MicLink {
                 if (last == 0 || now - last > 200) {
                     last = 0;
                     if (recorder != null) {
+                        if (echo != null) {
+                            echo.release();
+                            echo = null;
+                        }
                         recorder.release();
                         recorder = null;
                         Os.close(pcm);
@@ -230,6 +252,7 @@ final class MicLink {
                     recorder.startRecording();
                     if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                         throw new IOException("AudioRecord did not start");
+                    echo = echoCanceller(recorder);
                 }
                 // 设备暂时没有数据时也要响应失焦和客体停止录音，不能阻塞在 read。
                 int n = recorder.read(samples, 0, samples.length, AudioRecord.READ_NON_BLOCKING);
@@ -275,6 +298,7 @@ final class MicLink {
             close(wake[0]);
             close(pcm);
             close(demand);
+            if (echo != null) echo.release();
             if (recorder != null) recorder.release();
         }
     }
