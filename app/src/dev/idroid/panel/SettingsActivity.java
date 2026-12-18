@@ -178,6 +178,17 @@ public final class SettingsActivity extends Activity {
         super.onActivityResult(request, result, data);
         InstallActivity.picked(this, request, result, data);
         AndroidFolder.picked(this, request, result, data);
+        if (request == CREATE_LOGS_REQUEST) {
+            if (result == RESULT_OK && data != null) {
+                saveLogsToUri(data.getData());
+            } else {
+                collecting = false;
+                if (logsDetail != null) {
+                    logsDetail.setText(R.string.settings_logs_detail);
+                    logsDetail.setTextColor(GREY);
+                }
+            }
+        }
     }
 
     @Override
@@ -1670,6 +1681,7 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = ui.row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail),
                 R.string.settings_logs_help, v -> shareLogs());
+        row(g, getString(R.string.logs_save), getString(R.string.logs_save_detail), v -> saveLogs());
         row(g, getString(R.string.logs_text), getString(R.string.logs_text_detail), v -> previewLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
         g = group(getString(R.string.settings_developer_diagnostics));
@@ -3126,6 +3138,67 @@ public final class SettingsActivity extends Activity {
                                 LogShare.shareSummary(this, editor.getText().toString())).show();
             });
         }, "log-preview").start();
+    }
+
+    /** Save logs directly to a user-picked location (works even with no apps that handle ZIP). */
+    private void saveLogs() {
+        if (collecting) return;
+        collecting = true;
+        if (logsDetail != null) {
+            logsDetail.setText(R.string.logs_collecting);
+            logsDetail.setTextColor(GREY);
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .setType("application/zip")
+                    .putExtra(Intent.EXTRA_TITLE, "idroid-logs.zip");
+            startActivityForResult(intent, CREATE_LOGS_REQUEST);
+        } catch (android.content.ActivityNotFoundException e) {
+            collecting = false;
+            if (logsDetail != null) {
+                logsDetail.setText(R.string.logs_failed, e.getMessage());
+                logsDetail.setTextColor(RED);
+            }
+        }
+    }
+
+    private static final int CREATE_LOGS_REQUEST = 42;
+
+    private void saveLogsToUri(android.net.Uri uri) {
+        if (uri == null) {
+            collecting = false;
+            if (logsDetail != null) {
+                logsDetail.setText(R.string.logs_failed, "no destination");
+                logsDetail.setTextColor(RED);
+            }
+            return;
+        }
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            java.io.File zip = null;
+            String error = null;
+            try {
+                zip = LogShare.collect(app);
+                try (java.io.InputStream in = new java.io.FileInputStream(zip);
+                     java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    byte[] buf = new byte[64 << 10];
+                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                }
+            } catch (IOException | RuntimeException e) {
+                error = String.valueOf(e.getMessage());
+            } finally {
+                if (zip != null) zip.delete();
+            }
+            final String err = error;
+            runOnUiThread(() -> {
+                collecting = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (logsDetail != null) {
+                    logsDetail.setText(err == null ? getString(R.string.logs_saved) : getString(R.string.logs_failed, err));
+                    logsDetail.setTextColor(err == null ? GREY : RED);
+                }
+            });
+        }, "logs-save").start();
     }
 
     /** The logs in an archive (LogShare), made on a thread of its own, then the share sheet. */

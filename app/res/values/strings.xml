@@ -320,6 +320,9 @@
     <string name="logs_text">Logs as text</string>
     <string name="logs_text_detail">If ZIP upload fails, review device details and log excerpts. Remove personal information before sharing.</string>
     <string name="logs_collecting">Collecting the logs…</string>
+    <string name="logs_save">Save logs to files</string>
+    <string name="logs_save_detail">Pick a folder to save the ZIP directly</string>
+    <string name="logs_saved">Logs saved</string>
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_licenses">Licenses</string>
     <string name="about_body">iDroid runs the system of an iPhone, iOS, inside an Android app, directly on this device\'s processor.</string>
