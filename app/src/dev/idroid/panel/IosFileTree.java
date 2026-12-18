@@ -300,7 +300,8 @@ final class IosFileTree {
             throw new FileNotFoundException(parentId + ": " + e.getMessage());
         }
         File[] children = dir.listFiles();
-        if (children == null) return Collections.emptyList();
+        // A cross-provider move can delete the source after copying all listed children.
+        if (children == null) throw new FileNotFoundException("cannot list " + parentId);
         boolean atRoot = dirCanon.equals(baseCanon);
         String basePrefix = baseCanon.endsWith(File.separator) ? baseCanon : baseCanon + File.separator;
         List<File> visible = new ArrayList<>(children.length);

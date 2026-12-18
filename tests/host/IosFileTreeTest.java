@@ -410,6 +410,17 @@ public final class IosFileTreeTest {
             }
             check(rejectedLink, "escaping symlink must be rejected");
 
+            // A folder can be replaced between a parent's listing and the recursive copy.
+            Path drafts = Files.createDirectory(root.resolve("drafts"));
+            String draftsId = "phone.files:drafts";
+            check(IosFileTree.listChildren(root.toFile(), "drafts", draftsId).isEmpty(), "empty folder");
+            Files.delete(drafts);
+            writeText(drafts, "replacement");
+            try {
+                copyViaListing(root.toFile(), "drafts", draftsId, tmp.resolve("moved-drafts").toFile());
+                throw new AssertionError("a failed listing must not complete the copy as an empty folder");
+            } catch (FileNotFoundException expected) { }
+
             // 3. Cross-provider folder move (recursive listChildren copy + delete) preserves all nested dotfiles.
             Path project = root.resolve("vault");
             writeText(project.resolve("README.md"), "# Vault");
