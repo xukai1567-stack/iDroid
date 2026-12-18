@@ -90,3 +90,4 @@ Keep-render-pass-self-dependencies-identical-across-.patch
 Keep-INPUT_ATTACHMENT-usage-on-attachment-views-when.patch
 Retain-fixed-function-two-plane-multiply-outside-inp.patch
 Use-the-bare-variant-s-blend-state-when-drawing-with.patch
+runtime-keep-earlier-image-releases-ahead-of-later-w.patch

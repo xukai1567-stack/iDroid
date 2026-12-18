@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:18:08 +0000
+Subject: [PATCH] runtime: keep earlier image releases ahead of later waits
+
+The last holder of an image can queue a release by its original mark while the maker checks a newer wait without the pool lock. Restoring a popped entry at the front then inverts the marks, withholding the older image and its memory until unrelated work finishes.
+
+Restore the checked release behind strictly earlier marks and ahead of equal ones. Keep its updated wait, the existing out-of-queue check and the owned-block free tracking. The counted wake from insertion already makes the maker revisit the new head before sleeping.
+
+Gate a later sampler release while an event holds a command buffer that reads by address. Require the earlier image's long block to return and be reused before that command buffer runs.
+
+Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+iDroid: 65f853e2c951eec006713311e89ddce7a8415a61 (FengQiuFQ/MapleDroid-Next#59)
+Port only the final #104 release-order change to current upstream. Product and free-window regression hunks are unchanged; the label insertion follows the current label table.
+
+No local build or regression execution. Historical source evidence is
+reported separately; current-head checks are left to upstream CI.
+
+Upstream-Status: Pending
+---
+ crates/metal2vulkan-runtime/src/memory.rs     | 28 +++++--
+ .../src/tests/free_windows.rs                 | 83 +++++++++++++++++++
+ .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
+ 3 files changed, 104 insertions(+), 8 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index c78ce4ab392ed214a0bbfa060ed580b8d3ee048d..e6e489b7886d1b17ff88c24428f5c5095b8b2dae 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -3094,7 +3094,7 @@ pub(crate) fn run(core: Arc<Core>) {
+                 |state| &mut state.held,
+                 HELD,
+                 &mut held,
+-                false,
++                |a, b| a.1 < b.1,
+                 |_| true,
+             );
+             if let Some(((object, _), _)) = object {
+@@ -3119,7 +3119,7 @@ pub(crate) fn run(core: Arc<Core>) {
+                 |state| &mut state.owned,
+                 OWNED,
+                 &mut held,
+-                true,
++                |_, _| false,
+                 |(memory, _)| {
+                     let done = bound(&core, memory);
+                     binding = !done;
+@@ -3294,14 +3294,15 @@ const HELD: usize = 0;
+ const OWNED: usize = 1;
+ 
+ /// The oldest entry of a queue of memory given back, taken out where its [`Wait`] is over and
+-/// `ready` holds for it; where either does not, it stays first, and `held` is set. The pool's lock
+-/// is dropped for both checks. The
+-/// waits are in the order they were noted in, by their marks' commits for the releases
++/// `ready` holds for it. If an earlier release arrived while the pool's lock was dropped for
++/// the checks, restore the entry in order and let the next pass check the new head. Otherwise
++/// an entry still waiting stays first and sets `held`. Only releases can come before it
++/// (`earlier`): blocks join at the back. The waits rise by their marks' commits for releases
+ /// ([`Mark`]), and a later one waits for no less, so no entry behind one that holds is over: the
+ /// thread, taking one after another, hands on each that is in one round. Where the oldest still
+ /// waits for a command buffer to be submitted ([`Wait::Commits`]), every entry of the queue waits
+ /// behind it: their count goes to [`State::behind`] at `slot`, and 0 where the queue is empty or
+-/// its oldest waits for no submission. Where the queue's entries are memory to free (`frees`), the
++/// its oldest waits for no submission. For the queue of memory to free ([`OWNED`]), the
+ /// oldest is a free in flight from the hold of the pool's lock that took it out ([`Freeing`]),
+ /// which the entry taken out carries; one that goes back ends it with no free.
+ fn ripe<'a, T>(
+@@ -3310,14 +3311,14 @@ fn ripe<'a, T>(
+     queue: fn(&mut State) -> &mut VecDeque<(T, Wait)>,
+     slot: usize,
+     held: &mut bool,
+-    frees: bool,
++    earlier: impl Fn(&T, &T) -> bool,
+     ready: impl FnOnce(&T) -> bool,
+ ) -> (MutexGuard<'a, State>, Option<(T, Option<Freeing<'a>>)>) {
+     let Some((item, mut wait)) = queue(&mut state).pop_front() else {
+         state.set_behind(&core.counters, slot, 0);
+         return (state, None);
+     };
+-    let free = frees.then(|| state.free_begin(&core.pool.counters));
++    let free = (slot == OWNED).then(|| state.free_begin(&core.pool.counters));
+     core.pool.awaiting.store(true, Ordering::SeqCst);
+     drop(state);
+     // The device tests' gate for the releases' queue, where they set one.
+@@ -3327,6 +3328,17 @@ fn ripe<'a, T>(
+     }
+     let over = wait.over(core) && ready(&item);
+     let mut state = core.pool.lock();
++    // A last image holder may have queued an older mark while the lock was dropped.
++    // Put the checked release after those marks but before all equal ones, keeping any
++    // progress it learned. The insertion advanced state.wakes, so the maker checks
++    // the new head before sleeping, even if the checked release was ready too.
++    let items = queue(&mut state);
++    let before = |(other, _): &(T, Wait)| earlier(other, &item);
++    if slot == HELD && items.front().is_some_and(before) {
++        let at = items.partition_point(before);
++        items.insert(at, (item, wait));
++        return (state, None);
++    }
+     if over {
+         return (
+             state,
+diff --git a/crates/metal2vulkan-runtime/src/tests/free_windows.rs b/crates/metal2vulkan-runtime/src/tests/free_windows.rs
+index 7895ae5186f659e52f069900922fc6165e6bcb3e..6b5cb485155dc2bf7b3f757591789a6af1425f37 100644
+--- a/crates/metal2vulkan-runtime/src/tests/free_windows.rs
++++ b/crates/metal2vulkan-runtime/src/tests/free_windows.rs
+@@ -22,6 +22,8 @@
+ //!   (`Pool::gate_release`); the texture's drop, the image's last holder, gives its index's
+ //!   release to the queue, which the block-maker thread takes out to weigh (`Pool::gate_held`),
+ //!   and then releases the image: the image's release waits in the queue for that command buffer.
++//! - (d) A last image holder gives back an older mark while the maker checks a later
++//!   release. The image's long block is reusable before the later work can run.
+ //!
+ //! `llvm-as` assembles the fixtures; without it the tests skip visibly.
+ 
+@@ -372,3 +374,84 @@ fn every_device_keeps_an_image_whose_views_mark_crossed_a_commit_under_reaching_
+         );
+     });
+ }
++
++/// (d) A texture released before the reaching commit, its image held until the maker has
++/// taken a later sampler's release out of the queue. A second sampler keeps the queue
++/// nonempty, so the older image joins it rather than going straight to the reaper.
++#[test]
++fn every_device_returns_a_late_image_before_a_later_commit_finishes() {
++    use crate::tests::argument_tier::on_device::reach_by_address;
++    use crate::texture::TextureObject;
++    use crate::{SamplerDescriptor, StorageMode};
++    use std::sync::Arc;
++
++    let Some(library) = library("ab_pointers") else {
++        return;
++    };
++    each_device(Label::FreeWindowLateImage, |name, _, device| {
++        let read = state(name, &device, &library, "ab_address");
++        let pool = &device.core().pool;
++        let counters = device.counters();
++        settle(&device);
++        let _ahead = pool.hold_ahead();
++        let _clock = pool.hold_idle_clock();
++        let _textures = device.grant_indices(IndexClass::Texture, 4096, 2).unwrap();
++        let _samplers = device.grant_indices(IndexClass::Sampler, 1, 2).unwrap();
++        let first = device
++            .new_sampler_state(&SamplerDescriptor::new(), 1)
++            .unwrap();
++        let second = device
++            .new_sampler_state(&SamplerDescriptor::new(), 2)
++            .unwrap();
++        let mut d =
++            TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA16Float, 1170, 2532);
++        d.storage_mode = StorageMode::Memoryless;
++        d.usage = TextureUsage::RENDER_TARGET;
++        let texture = device.new_texture(&d, Some(4096)).unwrap();
++        let (block, _) = texture.place().expect("a placed long texture");
++        let image = texture.held_image();
++        let queue = device.new_command_queue(1).expect("a queue");
++        let carry = queue.command_buffer().expect("a command buffer");
++        carry.commit().expect("a commit");
++        finished(name, &carry);
++        assert_eq!(carry.error(), None, "{name}: the texture's creation");
++        drop(carry);
++        drop(texture);
++        within("the image's last holder", || {
++            counters.gauges().releases_waiting == 0 && Arc::strong_count(&image) == 1
++        });
++
++        let event = shared_event(&device);
++        let _abandon = Abandon(&queue);
++        let later = queue.command_buffer().expect("a command buffer");
++        (later.encode_wait_for_event(event.as_event(), 1)).expect("a wait");
++        let _out = reach_by_address(name, &device, &read, &later);
++        later.commit().expect("a commit");
++        assert_eq!(pool.unbound_in_flight(), 1, "{name}: the reaching commit");
++        let (arrived, at) = mpsc::channel();
++        let (go, gate) = mpsc::channel();
++        pool.gate_held((arrived, gate));
++        drop(first);
++        at.recv_timeout(PATIENCE).expect("the sampler at the gate");
++        drop(second);
++        assert!(!pool.holds(block), "{name}: the image is still held");
++        drop(image);
++        drop(go);
++
++        within("the earlier image's block returned", || pool.holds(block));
++        assert!(counters.gauges().releases_waiting >= 2, "{name}: samplers");
++        let before = counters.metrics();
++        let _next = device.new_texture(&d, Some(4097)).unwrap();
++        let after = counters.metrics();
++        assert_eq!(after.private_long_reuses, before.private_long_reuses + 1);
++        assert_eq!(
++            after.texture_block_allocations.count,
++            before.texture_block_allocations.count
++        );
++        assert_eq!(pool.unbound_in_flight(), 1, "{name}: still waiting");
++        event.set_signaled_value(1);
++        finished(name, &later);
++        assert_eq!(later.error(), None, "{name}: the reaching command buffer");
++        assert_eq!(device.loss(), None, "{name}: the device");
++    });
++}
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index d1fe2954430b00147ea15a90d750447b58d29eca..6fbfceaac06ea1ffb467f58422ef86fb6466733a 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -522,6 +522,7 @@ labels! {
+     FramebuffersKept = "framebuffers_kept",
+     FramebuffersPastBound = "framebuffers_past_bound",
+     FreeWindowGiveBacks = "free_window_give_backs",
++    FreeWindowLateImage = "free_window_late_image",
+     FreeWindowMark = "free_window_mark",
+     FreeWindowTake = "free_window_take",
+     FunctionTables = "function_tables",
