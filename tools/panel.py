@@ -144,13 +144,14 @@ def listen(path, seconds):
     if magic != AUDIO:
         sys.exit("not the audio link")
     frame = channels * bits // 8
+    total = int(seconds * rate) * frame
     start = time.time()
     s.settimeout(0.1)
     out = bytearray()
     pending = b""
     heard = 0
     last = None  # when samples last arrived
-    while True:
+    while len(out) < total:
         try:
             chunk = s.recv(1 << 16)
             if not chunk:
@@ -162,18 +163,17 @@ def listen(path, seconds):
             # Sound after a pause starts where the clock says; sound that goes on follows
             # what came before it, however unevenly it arrives.
             if last is None or elapsed - last > 0.3:
-                gap = int(elapsed * rate) * frame - len(out)
+                gap = min(total, int(elapsed * rate) * frame) - len(out)
                 if gap > 0:
                     out += bytes(gap)
             last = elapsed
             pending += chunk
-            whole = len(pending) - len(pending) % frame
+            whole = min(len(pending) - len(pending) % frame, total - len(out))
             out += pending[:whole]
             heard += whole
             pending = pending[whole:]
         if elapsed >= seconds:
             break
-    total = int(seconds * rate) * frame
     out += bytes(max(0, total - len(out)))
     with wave.open(path, "wb") as w:
         w.setnchannels(channels)
