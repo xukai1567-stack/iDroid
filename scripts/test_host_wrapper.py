@@ -65,6 +65,7 @@ EXPECTED_HOST_ORDER = [
     "videosurfacetest",
     "plainformtest",
     "panelreadtest",
+    "displaysockettest",
     "regiontest",
     "akstest",
     "acmtest",

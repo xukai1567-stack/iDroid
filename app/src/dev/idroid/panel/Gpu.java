@@ -191,7 +191,7 @@ final class Gpu {
             boolean timedOut = false;
             for (Attempt a : order) {
                 // The frames go to this app's window through the relay the package carries for a
-                // host of another user (the development boot's): for this one it only connects.
+                // host of another user (the development boot's), unless the host connects directly.
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
                 // host's options (-v, --trace: a line for each command buffer), after
                 // the driver's, so that they can change them. Production boots omit -v.

@@ -88,6 +88,7 @@ HOST_TESTS="
   videosurfacetest
   plainformtest
   panelreadtest
+  displaysockettest
   regiontest
   akstest
   acmtest
@@ -239,6 +240,7 @@ if [ -x "$CXX" ]; then
   link_test videosurfacetest tests/host/videosurfacetest.cpp kernel/bsd.cpp "$OBJ/log.o"
   link_test plainformtest  tests/host/plainformtest.cpp
   link_test panelreadtest  tests/host/panelreadtest.cpp
+  link_test displaysockettest tests/host/displaysockettest.cpp
   link_test regiontest     tests/host/regiontest.cpp
   link_test akstest        tests/host/akstest.cpp
   link_test acmtest        tests/host/acmtest.cpp
@@ -431,6 +433,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/panelreadtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/panelreadtest.cpp -o build/host/panelreadtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/displaysockettest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++17 -O2 -Wall -Wextra -Werror \
+    tests/host/displaysockettest.cpp -o build/host/displaysockettest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/regiontest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \

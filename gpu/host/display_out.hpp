@@ -42,6 +42,7 @@
 
 #include "display_gate.hpp"
 #include "display_link.h"
+#include "display_socket.hpp"
 
 class DisplayOut {
  public:
@@ -54,7 +55,8 @@ class DisplayOut {
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
     reader_ = make_reader(&window_);
     if (!reader_) return false;
-    std::thread([this] { link_loop(); }).detach();
+    const pid_t parent = display_socket::direct_parent(getenv("IDROID_DISPLAY_DIRECT"), relay.c_str());
+    std::thread([this, parent] { link_loop(parent); }).detach();
     return true;
   }
 
@@ -324,33 +326,70 @@ class DisplayOut {
     gate_.set_state(DisplayGate::classify(link_ >= 0, retired_, showing_, hidden_by_app_));
   }
 
-  // The relay, for as long as it lives, again and again: the app may come and go.
-  void link_loop() {
+  pid_t start_relay(int& fd) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+      say_("the display: no socket pair (%s)", strerror(errno));
+      return -1;
+    }
+    const std::string command = "exec " + relay_ + " " + std::to_string(sv[1]);
+    const pid_t pid = fork();
+    if (pid == 0) {
+      fcntl(sv[1], F_SETFD, 0);
+      for (int fd = 3; fd < 1024; ++fd)
+        if (fd != sv[1]) close(fd);
+      execl("/system/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+      _exit(127);
+    }
+    close(sv[1]);
+    if (pid < 0) {
+      close(sv[0]);
+      say_("the display: no relay (%s)", strerror(errno));
+      return -1;
+    }
+    fd = sv[0];
+    return pid;
+  }
+
+  bool wait_relay(pid_t pid) {
+    int status = 0;
+    pid_t ended;
+    do ended = waitpid(pid, &status, 0);
+    while (ended < 0 && errno == EINTR);
+    // The relay ends with 0 (this end closed) or 3 (the app went); anything else is a relay
+    // that cannot run, or run-as refusing the package.
+    if (ended < 0) {
+      say_("the display: waiting for the relay failed (%s)", strerror(errno));
+      return false;
+    }
+    if (!WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 3)) {
+      say_("the display: the relay cannot run (%s: status %#x); frames go the panel link's way", relay_.c_str(),
+          status);
+      return false;
+    }
+    return true;
+  }
+
+  // One transport per connection. A disconnect retires held images on either path.
+  void link_loop(pid_t parent) {
     pthread_setname_np(pthread_self(), "display-link");
     for (;;) {
-      int sv[2];
-      if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
-        say_("the display: no socket pair (%s)", strerror(errno));
-        return;
+      auto link = display_socket::connect_parent(parent, IDROID_DISPLAY_LINK_NAME);
+      if (link.retry) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        continue;
       }
-      const std::string command = "exec " + relay_ + " " + std::to_string(sv[1]);
-      const pid_t pid = fork();
-      if (pid == 0) {
-        fcntl(sv[1], F_SETFD, 0);
-        for (int fd = 3; fd < 1024; ++fd)
-          if (fd != sv[1]) close(fd);
-        execl("/system/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
-        _exit(127);
-      }
-      close(sv[1]);
-      if (pid < 0) {
-        close(sv[0]);
-        say_("the display: no relay (%s)", strerror(errno));
-        return;
+      int socket_fd = link.fd;
+      pid_t pid = 0;
+      if (socket_fd < 0) {
+        pid = start_relay(socket_fd);
+        if (pid < 0) return;
+      } else {
+        say_("the display: direct app link");
       }
       {
         std::lock_guard<std::mutex> hold(lock_);
-        link_ = sv[0];
+        link_ = socket_fd;
         sync_gate_locked();
       }
       for (;;) {
@@ -363,7 +402,7 @@ class DisplayOut {
         msg.msg_control = control;
         msg.msg_controllen = sizeof control;
         ssize_t n;
-        do n = recvmsg(sv[0], &msg, MSG_CMSG_CLOEXEC);
+        do n = recvmsg(socket_fd, &msg, MSG_CMSG_CLOEXEC);
         while (n < 0 && errno == EINTR);
         int fence = -1;
         size_t descriptors = 0;
@@ -419,7 +458,7 @@ class DisplayOut {
         if (fence >= 0) close(fence);
       }
       // Wake any producer send before taking its lock and closing the link.
-      shutdown(sv[0], SHUT_RDWR);
+      shutdown(socket_fd, SHUT_RDWR);
       std::vector<AHardwareBuffer*> drop;
       bool retired;
       {
@@ -438,22 +477,8 @@ class DisplayOut {
         image_released_.notify_one();
       }
       release_buffers(drop);
-      close(sv[0]);
-      int status = 0;
-      pid_t ended;
-      do ended = waitpid(pid, &status, 0);
-      while (ended < 0 && errno == EINTR);
-      // The relay ends with 0 (this end closed) or 3 (the app went); anything else is a relay
-      // that cannot run, or run-as refusing the package.
-      if (ended < 0) {
-        say_("the display: waiting for the relay failed (%s)", strerror(errno));
-        return;
-      }
-      if (!WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 3)) {
-        say_("the display: the relay cannot run (%s: status %#x); frames go the panel link's way", relay_.c_str(),
-            status);
-        return;
-      }
+      close(socket_fd);
+      if (pid > 0 && !wait_relay(pid)) return;
       if (retired && !replace_reader()) {
         say_("the display: cannot replace the retired queue; frames go the panel link's way");
         return;

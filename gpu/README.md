@@ -92,8 +92,15 @@ an app may run a file, and without their debug information: 11 MB more in the pa
 and the Metal bundle among the assets. Opening the app starts the host as a process of
 the app, puts the bundle into the root, and boots iOS with the options
 `scripts/boot-gpu.sh` gives it (`app/src/.../Gpu.java`). No adb, no other user, nothing
-outside the app's sandbox; the frames reach the app's window through the same relay,
-which here only connects.
+outside the app's sandbox. By default the relay forwards the packets and fences in both
+directions. To try a single hop on a normal app boot, put two lines in gpu-host.args:
+`--env` and `IDROID_DISPLAY_DIRECT=1`. Look for `the display: direct app link` in the
+host log. The host connects only to the app process that launched it, not another
+listener with the same UID. While that parent is alive, setup failures retry the direct
+connection rather than switching transports. A surviving guest uses the usual relay
+after an app restart, as do development boots. The display protocol and Vulkan driver
+selection are unchanged.
+Remove both lines and restart the GPU host to return to the relay. No app data reset is needed.
 
 Where the package carries a bundled Mesa driver (`scripts/build-gpu.sh driver`: Turnip for the
 Adreno 6xx and 7xx or PanVK for ARM Mali's kbase, with libadrenotools' hooks and
