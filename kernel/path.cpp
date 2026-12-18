@@ -384,10 +384,17 @@ bool jb_rootless_path(const char* p) {
   return strncmp(rel, "/private/var/jb", 15) == 0 && (rel[15] == 0 || rel[15] == '/');
 }
 
-// Android SELinux denies file:link on app_data_file (EACCES), which breaks dpkg's status-old and
-// .dpkg-tmp backup hard links under /private/var/jb. Materialize an atomic sibling copy with
-// preserved guest owner/mode and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
-int copy_jb_link(const char* src, const char* dst) {
+bool container_path(const char* p) {
+  if (!g_root_len || strncmp(p, g_root, g_root_len) || p[g_root_len] != '/') return false;
+  const char* rel = p + g_root_len;
+  return strncmp(rel, "/private/var/mobile/Containers/", 31) == 0;
+}
+
+// Android SELinux denies file:link on app_data_file (EACCES), which breaks hard links under
+// /private/var/jb (dpkg backups) and /private/var/mobile/Containers/ (app file managers such as
+// NSFileManager linkItemAtURL:). Materialize an atomic sibling copy with preserved guest
+// owner/mode and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
+int copy_link(const char* src, const char* dst) {
   struct stat dst_st;
   if (lstat(dst, &dst_st) == 0) return EEXIST;
   struct stat st;
@@ -477,8 +484,9 @@ int link_fallback(const char* src, const char* dst, int error) {
     close(fd);
     return error;
   }
-  if (jb_rootless_path(src) && jb_rootless_path(dst)) {
-    return copy_jb_link(src, dst);
+  if ((jb_rootless_path(src) && jb_rootless_path(dst)) ||
+      (container_path(src) && container_path(dst))) {
+    return copy_link(src, dst);
   }
   return error;
 }

@@ -432,6 +432,54 @@ int main() {
     at("/private", jb1); rmdir(jb1);
   }
 
+  // App container SELinux hardlink fallback (/private/var/mobile/Containers/).
+  {
+    char csrc[path::kMax], cdst[path::kMax], cout[path::kMax], cpref[path::kMax];
+    at("/private", csrc); mkdir(csrc, 0755);
+    at("/private/var", csrc); mkdir(csrc, 0755);
+    at("/private/var/mobile", csrc); mkdir(csrc, 0755);
+    at("/private/var/mobile/Containers", csrc); mkdir(csrc, 0755);
+    at("/private/var/mobile/Containers/Data", csrc); mkdir(csrc, 0755);
+    at("/private/var/mobile/Containers/Shared", csrc); mkdir(csrc, 0755);
+    at("/private/var/mobile/Containers/Data/src.bin", csrc);
+    at("/private/var/mobile/Containers/Shared/dst.bin", cdst);
+    at("/other/outside.bin", cout);
+    at("/private/var/mobile/Containers-other/dst.bin", cpref);
+    int fd = open(csrc, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+      (void)write(fd, "media-payload", 13);
+      close(fd);
+    }
+    (void)darwin::set_guest_mode(csrc, -1, 0640);
+    (void)darwin::set_owner(csrc, -1, 501, 501);
+    int r1 = path::link_fallback(csrc, cdst, EACCES);
+    int r_dup = path::link_fallback(csrc, cdst, EACCES);
+    int r_out = path::link_fallback(csrc, cout, EACCES);
+    int r_pref = path::link_fallback(csrc, cpref, EACCES);
+    struct stat st2{};
+    bool ok_c = (r1 == 0 && r_dup == EEXIST && r_out == EACCES && r_pref == EACCES &&
+                 stat(cdst, &st2) == 0);
+    if (ok_c) {
+      darwin::apply_guest_mode(st2, cdst, -1);
+      ok_c = ((st2.st_mode & 07777) == 0640 && st2.st_uid == 501 && st2.st_gid == 501 &&
+              st2.st_size == 13);
+    }
+    if (!ok_c) {
+      fprintf(stderr, "FAIL container link_fallback (r1=%d r_dup=%d r_out=%d r_pref=%d)\n",
+              r1, r_dup, r_out, r_pref);
+      ++failures;
+    } else {
+      printf("ok container link_fallback\n");
+    }
+    unlink(cdst); unlink(csrc);
+    at("/private/var/mobile/Containers/Shared", csrc); rmdir(csrc);
+    at("/private/var/mobile/Containers/Data", csrc); rmdir(csrc);
+    at("/private/var/mobile/Containers", csrc); rmdir(csrc);
+    at("/private/var/mobile", csrc); rmdir(csrc);
+    at("/private/var", csrc); rmdir(csrc);
+    at("/private", csrc); rmdir(csrc);
+  }
+
   {
     char stripped[path::kMax] = {};
     char sibling[path::kMax] = {};
