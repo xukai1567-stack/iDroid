@@ -777,6 +777,14 @@ public final class MainActivity extends Activity {
         catch (IllegalStateException | IllegalArgumentException e) { android.util.Log.w("iDroid", "PiP unavailable", e); }
     }
 
+    @android.annotation.TargetApi(29)
+    @Override
+    public void onTopResumedActivityChanged(boolean topResumed) {
+        super.onTopResumedActivityChanged(topResumed);
+        // 分屏中设置页修改自动画中画后，面板可能一直处于 resumed，切回时不会再走 onResume。
+        if (topResumed) updatePip();
+    }
+
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
