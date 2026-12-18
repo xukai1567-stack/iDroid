@@ -1253,7 +1253,72 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   return Sys::ok();
 }
 
+// Observed with NSURLQuarantinePropertiesKey and libquarantine on macOS 26B131.
+// Calls 80/81 take a path, 82/83 a descriptor. Reads pass a pointer to the
+// buffer size, writes the size itself. Only the wire form has "q/" and a NUL.
+struct QuarantineFileArgs { uint64_t file, size, data; };
+
+Sys quarantine_attr(int held, bool write, const QuarantineFileArgs& a) {
+  char file[32], hp[path::kMax];
+  path::format_proc_self_fd(file, sizeof file, held);
+  ssize_t len = readlink(file, hp, sizeof hp - 1);
+  if (len < 0) return Sys::fail(d::err(errno));
+  hp[len] = 0;
+  size_t root = path::root_len();
+  if (!root || strncmp(hp, path::root(), root) || (hp[root] && hp[root] != '/'))
+    return Sys::fail(d::EBADF_);
+  struct stat st;
+  if (fstat(held, &st) != 0) return Sys::fail(d::err(errno));
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTSUP_);
+  constexpr char name[] = "user.com.apple.quarantine";
+  char buf[384] = "q/";
+  if (write) {
+    if (d::is_macos_sealed_host_path(hp)) return Sys::fail(d::EROFS_);
+    if (a.size <= 3 || a.size > sizeof buf) return Sys::fail(d::EINVAL_);
+    if (!copy_in(buf, a.data, a.size)) return Sys::fail(d::EFAULT_);
+    if (memcmp(buf, "q/", 2) || memchr(buf, 0, a.size) != buf + a.size - 1)
+      return Sys::fail(d::EINVAL_);
+    d::apply_guest_mode(st, file, -1);
+    const auto& cr = proc::cred();
+    if (cr.euid != st.st_uid && !guest_may_write(st, cr)) return Sys::fail(d::EACCES_);
+    return host(setxattr(file, name, buf + 2, a.size - 3, 0));
+  }
+  uint64_t cap;
+  if (!copy_in(&cap, a.size, sizeof cap)) return Sys::fail(d::EFAULT_);
+  ssize_t n = getxattr(file, name, buf + 2, sizeof buf - 3);
+  if (n < 0 && (errno == ENODATA || errno == ENOTSUP)) return Sys::fail(d::ENOATTR_);
+  if (n < 0) return Sys::fail(d::err(errno));
+  // Raw setxattr callers can write data that has no wire representation.
+  if (n == 0 || memchr(buf + 2, 0, n)) return Sys::fail(d::EINVAL_);
+  uint64_t used = n + 3;
+  if (cap < used) return Sys::fail(d::ERANGE_);
+  if (!copy_out(a.data, buf, used) || !copy_out(a.size, &used, sizeof used)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
 }  // namespace
+
+Sys quarantine_file(uint32_t call, uint64_t arg) {
+  QuarantineFileArgs args;
+  if (!copy_in(&args, arg, sizeof args)) return Sys::fail(d::EFAULT_);
+  int held;
+  if (call >= 82) {
+    if (args.file > INT32_MAX) return Sys::fail(d::EBADF_);
+    held = hold_file(static_cast<int>(args.file));
+    if (held < 0) return Sys::fail(d::EBADF_);
+  } else {
+    char gpath[kDarwinPathMax], hp[path::kMax];
+    if (int e = copy_in_path(args.file, gpath)) return Sys::fail(e);
+    const size_t len = strlen(gpath);
+    const bool dir_only = len && gpath[len - 1] == '/';
+    if (int e = path::resolve(gpath, true, hp)) return Sys::fail(e);
+    held = open(hp, O_PATH | O_NOFOLLOW | O_CLOEXEC | (dir_only ? O_DIRECTORY : 0));
+    if (held < 0) return Sys::fail(d::err(errno));
+  }
+  Sys r = quarantine_attr(held, call & 1, args);
+  close(held);
+  return r;
+}
 
 void init_ino_cache() {
   if (!g_ino_cache) g_ino_cache = shm::make<InoCache>();
