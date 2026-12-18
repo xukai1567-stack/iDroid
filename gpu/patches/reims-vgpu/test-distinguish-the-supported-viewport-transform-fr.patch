@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9E=AB=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B?=
+ <cnmsgkqing@hotmail.com>
+Date: Thu, 17 Dec 2026 10:39:35 +0000
+Subject: [PATCH] test: distinguish the supported viewport transform from
+ disabled coordinates
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
+Upstream-Status: Pending
+Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+---
+ .../src/rt_platform/render.rs                 | 75 +++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+index 4a100cdbd4672982c92783370a7ad64f96bab5e6..d4bc04b3718225cf9a3496cd881a814fcd50fcfc 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+@@ -2849,6 +2849,81 @@ mod tests {
+         assert_eq!(drawn(&fixed, vec![strided(&[24])]), every(green));
+     }
+ 
++    /// The supported viewport-transform setting preserves the viewport already set. A disabled
++    /// transform remains a reported gap, not a successful state change or a failed command buffer.
++    #[test]
++    fn viewport_transform_default_preserves_the_viewport_and_reports_disabled_on_vulkan() {
++        let platform = RtPlatform::new();
++        let device = platform.system_default_device().expect("a Vulkan runtime device");
++        let on = OnFault::Return;
++        let queue = device.new_command_queue().expect("a command queue");
++        let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
++        let buffer = triangle(&device);
++        let target = device
++            .new_texture(
++                on,
++                &platform.texture_descriptor(&TextureDesc {
++                    width: 4,
++                    height: 4,
++                    usage: 5,
++                    ..TextureDesc::default()
++                }),
++            )
++            .expect("never a raise")
++            .expect("a render target");
++        for inset in [false, true] {
++            let commands = queue.command_buffer(on).expect("never a raise").expect("a command buffer");
++            let encoder = commands
++                .render_encoder(on, &pass(&target, 2))
++                .expect("never a raise")
++                .expect("a render encoder");
++            let origin = if inset { 1.0 } else { 0.0 };
++            let size = if inset { 2.0 } else { 4.0 };
++            let viewport = MtlViewport {
++                origin_x: origin,
++                origin_y: origin,
++                width: size,
++                height: size,
++                znear: 0.0,
++                zfar: 1.0,
++            };
++            let before = counted(Unbuilt::RenderCommand.code());
++            assert_eq!(
++                encoder.encode(on, RenderCmd::SetViewportTransformEnabled { enabled: false }),
++                Ok(Encoded::REFUSED),
++                "disabled coordinates are not implemented; do not report them recorded"
++            );
++            assert_eq!(counted(Unbuilt::RenderCommand.code()), before + 1);
++            for cmd in [
++                RenderCmd::SetViewport { viewport },
++                RenderCmd::SetViewportTransformEnabled { enabled: true },
++                RenderCmd::SetViewportTransformEnabled { enabled: true },
++                RenderCmd::SetRenderPipelineState { pipeline_state: Some(&state) },
++                RenderCmd::SetVertexBuffer { buffer: Some(&buffer), offset: 0, index: 0 },
++                RenderCmd::DrawPrimitives {
++                    primitive_type: TRIANGLE,
++                    vertex_start: 0,
++                    vertex_count: 3,
++                },
++                RenderCmd::EndEncoding,
++            ] {
++                assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
++            }
++            assert_eq!(counted(Unbuilt::RenderCommand.code()), before + 1);
++            assert_eq!(commands.commit(on), Ok(()));
++            assert_eq!(commands.wait_until_completed(on), Ok(()));
++            assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
++            let mut pixels = [0u8; 64];
++            target.read_pixels(&mut pixels, 16);
++            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
++                let (x, y) = (i % 4, i / 4);
++                let covered = !inset || ((1..3).contains(&x) && (1..3).contains(&y));
++                let expected = if covered { [0, 255, 0, 255] } else { [255, 0, 0, 255] };
++                assert_eq!(pixel, expected, "inset={inset}, ({x}, {y})");
++            }
++        }
++    }
++
+     /// Render encoders clear, load and store their pass's attachment, draw through a pipeline
+     /// state and a vertex buffer bound to them, and write their draws' visibility results; what
+     /// rt has no form of is counted as its piece, what Metal's validation stops as Metal's

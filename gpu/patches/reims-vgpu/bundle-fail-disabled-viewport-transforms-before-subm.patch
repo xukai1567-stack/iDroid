@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=9E=AB=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B=E7=A7=8B?=
+ <cnmsgkqing@hotmail.com>
+Date: Thu, 17 Dec 2026 10:48:22 +0000
+Subject: [PATCH] bundle: fail disabled viewport transforms before submission
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The existing host reports disabled coordinates as REFUSED and continues later draws. Do not silently render them with its normal transform. Retain the true command, but mark false as sticky unsupported encoding and fail before publishing any work or naming surface accesses. Discard the unrun surface/shadow writebacks and use the existing ordered error completion, handlers, waiters and resource cleanup. Publish a local failure error before scheduled handlers so a failed buffer never presents an image it did not render.
+
+Exercise the actual private Objective-C selector for normal and parallel encoders, before/after draws and across false-to-true; require zero submission, no event signal or present, one error completion, slot recovery and the next valid buffer. Follow-up to tiann/iDroid#2840 (80d3073e). Disabled coordinate rendering remains unsupported; no device capability is reduced.
+
+Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
+Upstream-Status: Pending
+Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
+---
+ guest/bundle/src/RgfxCommandObjects.mm  |  43 ++++++-
+ guest/bundle/tests/protocol_members.txt |   2 +-
+ guest/bundle/tests/shell_tests.mm       | 146 +++++++++++++++++++++++-
+ 3 files changed, 183 insertions(+), 8 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..87b0d31480e56285182ef5142ce755437eb046e5 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -1790,6 +1790,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
+ // RgfxCmdBuffer
+ // =============================================================================
+ 
++static NSError *rgfxCommandBufferError(NSInteger code);
++
+ // The delivery entries the reader's handlers call (defined below); declared here so the
+ // lambdas in `commit` see their signatures.
+ @interface RgfxCmdBuffer () <RgfxTurnBuffer>
+@@ -1804,6 +1806,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
+ - (void)rgfxWaitFor:(dispatch_group_t)group reached:(const std::atomic<bool> *)reached;
+ - (void)rgfxWaitSubmittedInKext;
+ - (void)rgfxFailUnposted:(NSInteger)code;
++- (void)rgfxNoteUnsupportedViewportTransform;
+ - (void)rgfxLetRegionWorkGo;
+ - (void)rgfxTakeStopped;
+ @end
+@@ -1963,6 +1966,7 @@ enum RgfxStage : unsigned {
+ 	std::atomic<CFTimeInterval> _gpuStart;
+ 	std::atomic<CFTimeInterval> _gpuEnd;
+ 	NSError *_cbError;
++	std::atomic<bool> _unsupportedViewportTransform;
+ 	// The handlers, added until the commit, which `_handlersLock` orders them against: once
+ 	// committed, the lists are only read, by the thread that delivers.
+ 	std::mutex _handlersLock;
+@@ -2125,6 +2129,7 @@ enum RgfxStage : unsigned {
+ 		cb->_retained = retained;
+ 		cb->_ring = ring;
+ 		cb->_status.store(MTLCommandBufferStatusNotEnqueued);
++		cb->_unsupportedViewportTransform.store(false);
+ 		cb->_completedHandlers = [NSMutableArray array];
+ 		cb->_scheduledHandlers = [NSMutableArray array];
+ 		cb->_completedWaiters = [NSMutableArray array];
+@@ -2581,6 +2586,20 @@ enum RgfxStage : unsigned {
+ {
+ 	[self rgfxNoteStage:kRgfxStageSubmitToKernel];
+ 	RgfxCommandQueue *queue = _queue;
++	// Disabled viewport coordinates are not implemented. Fail the entire buffer before naming
++	// surface accesses, setting scheduled signals, flushing held creates or posting any draw.
++	// Re-enabling the transform cannot make earlier encodes with the wrong coordinates valid.
++	if (_unsupportedViewportTransform.load(std::memory_order_acquire)) {
++		_surfaceUses.clear();
++#if defined(__arm64__)
++		_scheduledSignals.clear(); // rgfxReachScheduled must publish none of this unposted work
++#endif
++		[self rgfxLetRegionWorkGo]; // it ran nothing: do not copy stale surface/shadow writes back
++		CFTimeInterval unset = 0;
++		_kernelEnd.compare_exchange_strong(unset, rgfxHostTime());
++		[self rgfxFailUnposted:MTLCommandBufferErrorInternal];
++		return;
++	}
+ 	// The device stopped (its queue's reader was stopped, RgfxReplyReader::stop): nothing goes on
+ 	// the ring, which may be gone from the process with the context's window, and nothing of its
+ 	// surfaces is named. It fails here, as a buffer behind a create the stopped device never took
+@@ -2822,6 +2841,8 @@ enum RgfxStage : unsigned {
+ // would be done with goes back here, and its handlers run off the committing thread.
+ - (void)rgfxFailUnposted:(NSInteger)code
+ {
++	// Scheduled handlers must see the local error too: this buffer rendered no image.
++	_cbError = rgfxCommandBufferError(code);
+ 	RgfxCbComplete failed = {};
+ 	failed.header.type = RGFX_EVT_CB_COMPLETE;
+ 	failed.cb_obj_id = [self rgfxObjId];
+@@ -3617,16 +3638,21 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+ 		return;
+ 	RgfxCommandQueue *queue = _queue;
+ 	[queue rgfxNotePresents];
++	auto reported = std::make_shared<std::atomic<bool>>(false);
++	void (^report)(void) = ^{
++		if (!reported->exchange(true))
++			[queue rgfxPresentScheduled];
++	};
+ 	[self addScheduledHandler:^(id<MTLCommandBuffer> cb) {
+ 		if (cb.error == nil)
+ 			present(drawable);
+ 		else
+-			[queue rgfxPresentScheduled];
++			report();
+ 	}];
+ 	_presentWaits.fetch_add(1, std::memory_order_acq_rel);
+ 	[(id<RgfxDrawablePresentScheduled>)drawable addPresentScheduledHandler:^(id<MTLDrawable> d) {
+ 		(void)d;
+-		[queue rgfxPresentScheduled];
++		report();
+ 	}];
+ }
+ 
+@@ -3674,6 +3700,11 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+ 		return MTLCommandBufferStatusScheduled;
+ 	return status;
+ }
++- (void)rgfxNoteUnsupportedViewportTransform
++{
++	_unsupportedViewportTransform.store(true, std::memory_order_release);
++}
++
+ - (NSError *)error
+ {
+ 	return _cbError;
+@@ -4570,13 +4601,15 @@ RGFX_LOG_UNRECOGNIZED
+ 	_enc->renderSetDepthStencilState(rgfxNamed(_enc, depthStencilState));
+ }
+ // cameracaptured sends this SPI on iOS (#2825). The Vulkan host accepts the
+-// normal transform only. Sending NO would refuse the entire command buffer.
++// normal transform only. Disabled coordinates fail this buffer before submission.
+ - (void)setViewportTransformEnabled:(BOOL)enabled
+ {
+ 	if (enabled)
+ 		_enc->renderSetViewportTransformEnabled(true);
+-	else
+-		RGFX_UNSUPPORTED("disabling the viewport transform");
++	else {
++		RGFX_UNSUPPORTED("disabling the viewport transform; command buffer fails before submission");
++		[(RgfxCmdBuffer *)_commandBufferHold rgfxNoteUnsupportedViewportTransform];
++	}
+ }
+ 
+ // cameracaptured sends this SPI on iOS. Forward the reference value over the
+diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
+index 735ade61e1a548e971b398a0e1b423dd4df9fcad..a2bdf243449df6fde609a16b09e8e052143f2f65 100644
+--- a/guest/bundle/tests/protocol_members.txt
++++ b/guest/bundle/tests/protocol_members.txt
+@@ -1811,7 +1811,7 @@ setTransformFeedbackState: absent %spi-neither
+ setTriangleFrontFillMode:backFillMode: absent %spi-neither
+ setVertexAmplificationMode:value: unsupported a vertex amplification mode
+ setVertexSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex: absent %spi-neither
+-setViewportTransformEnabled: partial disabling the viewport transform
++setViewportTransformEnabled: partial disabling the viewport transform; command buffer fails before submission
+ useResidencySet: partial %x86-residency
+ useResidencySets:count: partial %x86-residency
+ useResourceGroup:usage:stages: absent %spi-neither
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 663ee6af94e4d9745b42bf5069e47a0775353554..86ad08f813be7afc1c41b2a3d0667f009d2b3040 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -12239,8 +12239,6 @@ void test_command_graph()
+ 	SEL transform = NSSelectorFromString(@"setViewportTransformEnabled:");
+ 	CHECK([renc respondsToSelector:transform]);
+ 	auto setTransform = (void (*)(id, SEL, BOOL))objc_msgSend;
+-	setTransform(renc, transform, NO);
+-	CHECK(RgfxUnsupportedWasLogged([renc class], transform));
+ 	setTransform(renc, transform, YES);
+ 	SEL alphaTest = NSSelectorFromString(@"setAlphaTestReferenceValue:");
+ 	CHECK([renc respondsToSelector:alphaTest]);
+@@ -13400,6 +13398,144 @@ struct QueueFixture {
+ 	}
+ };
+ 
++// Drive the exact private selector camera sends, through the real wrappers and queue. Disabled
++// coordinates are not implemented: no work or event from that buffer may reach the host, even
++// if an earlier draw was encoded, or a later call re-enables the normal transform.
++void test_viewport_transform_selector()
++{
++	SEL transform = NSSelectorFromString(@"setViewportTransformEnabled:");
++	auto setTransform = (void (*)(id, SEL, BOOL))objc_msgSend;
++	for (bool parallel : {false, true}) {
++		for (bool afterDraw : {false, true}) {
++			QueueFixture f(0x8000, 1);
++			RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&f.ser];
++			CHECK(event != nil);
++			MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++			pass.renderTargetWidth = pass.renderTargetHeight = 4;
++			auto render = [&](id<MTLCommandBuffer> buffer, bool disabled) {
++				id<MTLParallelRenderCommandEncoder> parent =
++				    parallel ? [buffer parallelRenderCommandEncoderWithDescriptor:pass] : nil;
++				id<MTLRenderCommandEncoder> enc = parallel ? [parent renderCommandEncoder]
++				                                           : [buffer renderCommandEncoderWithDescriptor:pass];
++				CHECK(enc != nil);
++				// No respondsToSelector guard: removing the actual method must reproduce the exception.
++				setTransform(enc, transform, YES);
++				[enc setViewport:(MTLViewport){1, 1, 2, 2, 0, 1}];
++				[enc setScissorRect:(MTLScissorRect){1, 1, 2, 2}];
++				if (disabled && !afterDraw)
++					setTransform(enc, transform, NO);
++				[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++				if (disabled) {
++					if (afterDraw)
++						setTransform(enc, transform, NO);
++					CHECK(RgfxUnsupportedWasLogged([enc class], transform));
++					setTransform(enc, transform, YES); // the failure is sticky for this buffer
++					[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++				}
++				[enc endEncoding];
++				if (parent != nil)
++					[parent endEncoding];
++			};
++			id<MTLCommandBuffer> bad = [f.queue commandBuffer];
++			[bad encodeWaitForEvent:event value:1]; // an unmet GPU wait must not trap a local failure
++			render(bad, true);
++			[bad encodeSignalEvent:event value:9];
++#if defined(__arm64__)
++			RgfxSharedEvent *scheduledEvent = [RgfxSharedEvent sharedEventWithInitialValue:0
++			                                                                    device:nil serializer:&f.ser];
++			SEL signalScheduled = NSSelectorFromString(@"encodeSignalEventScheduled:value:");
++			auto encodeScheduled = (void (*)(id, SEL, id<MTLEvent>, uint64_t))objc_msgSend;
++			encodeScheduled(bad, signalScheduled, scheduledEvent, 11);
++#endif
++			TestDrawable *drawable = [TestDrawable new];
++			drawable.reports = TestDrawableReportsAtAdd;
++			[bad presentDrawable:drawable];
++			__block unsigned scheduled = 0, completed = 0, waited = 0;
++			[bad addScheduledHandler:^(id<MTLCommandBuffer> done) { scheduled++; }];
++			[bad addCompletedHandler:^(id<MTLCommandBuffer> done) {
++				CHECK(done.status == MTLCommandBufferStatusError);
++				CHECK([done.error.domain isEqualToString:MTLCommandBufferErrorDomain]);
++				CHECK(done.error.code == MTLCommandBufferErrorInternal);
++				completed++;
++			}];
++			[(id<RgfxTestCommandBufferAsyncSPI>)bad __waitUntilCompletedAsync:^(id<MTLCommandBuffer> done) {
++				CHECK(done.status == MTLCommandBufferStatusError);
++				waited++;
++			}];
++			const uint64_t before = f.submit.producer();
++			[bad commit];
++			CHECK(f.submit.producer() == before);
++			[bad waitUntilScheduled];
++			[bad waitUntilCompleted];
++			[bad waitUntilCompleted];
++			CHECK(scheduled == 1 && completed == 1 && waited == 1);
++			CHECK(drawable.presents.count == 0);
++#if defined(__arm64__)
++			CHECK(scheduledEvent.signaledValue == 0);
++#endif
++			CHECK([event rgfxSignalledValue] == 0);
++			CHECK(f.submit.producer() == before);
++
++			// maxCount=1 also checks release of the failed buffer's slot. The same queue still
++			// submits and completes a normal viewport, preserving its event and exact wire state.
++			id<MTLCommandBuffer> next = [f.queue commandBuffer];
++			render(next, false);
++			TestDrawable *delayed = [TestDrawable new];
++			[next presentDrawable:delayed];
++			[next encodeSignalEvent:event value:7];
++			[next commit];
++			RgfxMsgHeader h = {};
++			std::vector<uint8_t> bytes;
++			CHECK(f.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
++			RgfxCommandBuffer header = {};
++			std::memcpy(&header, bytes.data(), sizeof(header));
++			OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET, header.op_bytes);
++			unsigned transforms = 0, viewports = 0, scissors = 0, draws = 0;
++			while (!walk.done()) {
++				uint16_t tag = 0;
++				uint32_t len = 0;
++				const uint8_t *body = nullptr;
++				size_t bodyLen = 0;
++				CHECK(walk.next(&tag, &len, &body, &bodyLen));
++				if (tag == RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED) {
++					RgfxOpSetViewportTransformEnabled op = {};
++					CHECK(bodyLen >= sizeof(op));
++					std::memcpy(&op, body, sizeof(op));
++					CHECK(op.enabled == 1 && op.reserved_04 == 0);
++					transforms++;
++				} else if (tag == RGFX_OP_RENDER_SET_VIEWPORT) {
++					viewports++;
++				} else if (tag == RGFX_OP_RENDER_SET_SCISSOR_RECT) {
++					scissors++;
++				} else if (tag == RGFX_OP_RENDER_DRAW_PRIMITIVES) {
++					draws++;
++				}
++			}
++			CHECK(transforms == 1 && viewports == 1 && scissors == 1 && draws == 1);
++			CHECK(header.cb_obj_id == ((RgfxResource *)next).rgfxObjId);
++			RgfxCbComplete done = cbComplete(h.seqno, header.cb_obj_id);
++			CHECK(f.completion.postFromHost(&done, sizeof(done)));
++			[next waitUntilCompleted];
++			CHECK(next.status == MTLCommandBufferStatusCompleted && next.error == nil);
++			CHECK([event rgfxSignalledValue] == 7);
++			CHECK(delayed.presents.count == 1);
++			const uint64_t held = f.submit.producer();
++			id<MTLCommandBuffer> following = [f.queue commandBuffer];
++			[following commit];
++			CHECK(f.submit.producer() == held); // the failed drawable must not release this hold
++			[delayed reportPresentScheduled];
++			CHECK(eventually([&] { return f.submit.producer() > held; }));
++			CHECK(f.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
++			std::memcpy(&header, bytes.data(), sizeof(header));
++			CHECK(header.cb_obj_id == ((RgfxResource *)following).rgfxObjId);
++			done = cbComplete(h.seqno, header.cb_obj_id);
++			CHECK(f.completion.postFromHost(&done, sizeof(done)));
++			[following waitUntilCompleted];
++			CHECK(following.status == MTLCommandBufferStatusCompleted);
++		}
++	}
++}
++
+ // A command buffer's event ops go in its stream between its encoders, in order, each naming
+ // its event and value, an event and a shared event alike; one naming an event no device of
+ // ours made is not carried.
+@@ -25930,6 +26066,11 @@ void test_separate_depth_stencil_transfers()
+ int main(int argc, char **argv)
+ {
+ 	g_self = argv[0];
++	if (argc == 2 && std::strcmp(argv[1], "--viewport-transform") == 0) {
++		@autoreleasepool { test_viewport_transform_selector(); }
++		std::printf("viewport transform: OK (%d checks)\n", g_checks.load());
++		return 0;
++	}
+ 	if (argc == 3 && std::strcmp(argv[1], "--dies") == 0)
+ 		return dies_case(argv[2]);
+ 	if (argc == 2 && std::strcmp(argv[1], "--log-line") == 0) {
+@@ -26072,6 +26213,7 @@ int main(int argc, char **argv)
+ 		test_library_members_as_metal();
+ 		test_library_type_and_install_name();
+ 		test_command_graph();
++		test_viewport_transform_selector();
+ 		test_parallel_render_encoder();
+ 		test_parallel_sub_encoders_run_in_creation_order();
+ 		test_queue_guards();
