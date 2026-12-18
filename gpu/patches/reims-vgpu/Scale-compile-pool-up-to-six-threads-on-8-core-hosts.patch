@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cris <114834266+crisazas@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 17:24:08 -0600
+Subject: [PATCH] Scale compile pool up to six threads on 8+ core hosts
+
+With No-process-s-compiles-take-the-pool-s-last-thread, a 4-thread pool
+caps any single context to 3 concurrent pipeline compiles, limiting
+compilation throughput on 8-core mobile SoCs during shader-heavy bursts.
+
+Scale CompilePool::new to up to 6 threads on 8+ core hosts (leaving 2
+cores of headroom for compositor and frame work), 5 threads on 7-core
+hosts, and keeping the previous 2..=4 sizing on hosts reporting up to 6
+cores.
+
+Upstream-Status: Pending
+Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
+---
+ crates/reims-vgpu/src/graphics/compile.rs | 42 +++++++++++++++++++----
+ 1 file changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
+index 19678a730487d98cc8816717c87224efe2fd47ee..635e951d4afb912457b77daa3eb8ef1a58972f5e 100644
+--- a/crates/reims-vgpu/src/graphics/compile.rs
++++ b/crates/reims-vgpu/src/graphics/compile.rs
+@@ -173,7 +173,19 @@ use reims_vgpu_vulkan::rt_platform;
+ use zerocopy::FromBytes;
+ 
+ /// The most compile threads a device runs.
+-const MAX_THREADS: usize = 4;
++const MAX_THREADS: usize = 6;
++
++/// How many compile threads a host reporting `cpus` logical cores runs: two at the least, up to
++/// four on hosts reporting up to six cores, five on seven-core hosts, and [`MAX_THREADS`] (six)
++/// on eight-core and larger hosts while leaving two cores of headroom for frame and compositor
++/// work.
++fn threads_for_cpus(cpus: usize) -> usize {
++    if cpus <= 4 {
++        cpus.clamp(2, 4)
++    } else {
++        cpus.saturating_sub(2).clamp(4, MAX_THREADS)
++    }
++}
+ 
+ /// The target of each compile's line.
+ const LOG_TARGET: &str = "reims_vgpu::graphics::compile";
+@@ -510,13 +522,13 @@ pub(crate) struct CompilePool {
+ }
+ 
+ impl CompilePool {
+-    /// A pool of one thread per core the host offers, two at the least and [`MAX_THREADS`] at
+-    /// the most. A thread the host refuses is not started; with none, compiles run where they
+-    /// are handed over. `now` reads the platform's monotonic clock.
++    /// A pool scaled to the cores the host offers ([`threads_for_cpus`]), two at the least and
++    /// [`MAX_THREADS`] at the most. A thread the host refuses is not started; with none, compiles
++    /// run where they are handed over. `now` reads the platform's monotonic clock.
+     pub(crate) fn new(now: Now) -> CompilePool {
+-        let threads = std::thread::available_parallelism()
+-            .map_or(2, |n| n.get())
+-            .clamp(2, MAX_THREADS);
++        let threads = threads_for_cpus(
++            std::thread::available_parallelism().map_or(2, |n| n.get()),
++        );
+         CompilePool::with_threads(threads, now)
+     }
+ 
+@@ -1790,4 +1802,20 @@ mod tests {
+                 .is_err()
+         );
+     }
++
++    /// Hosts reporting up to six cores keep the previous 2..=4 sizing, seven cores get five
++    /// workers, and eight or more cores run six workers while leaving two cores of headroom.
++    #[test]
++    fn threads_for_cpus_scales_with_headroom() {
++        assert_eq!(threads_for_cpus(1), 2);
++        assert_eq!(threads_for_cpus(2), 2);
++        assert_eq!(threads_for_cpus(3), 3);
++        assert_eq!(threads_for_cpus(4), 4);
++        assert_eq!(threads_for_cpus(5), 4);
++        assert_eq!(threads_for_cpus(6), 4);
++        assert_eq!(threads_for_cpus(7), 5);
++        assert_eq!(threads_for_cpus(8), 6);
++        assert_eq!(threads_for_cpus(10), 6);
++        assert_eq!(threads_for_cpus(16), 6);
++    }
+ }

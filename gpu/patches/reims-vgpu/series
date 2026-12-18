@@ -49,6 +49,7 @@ bundle-preserve-cross-queue-waits-across-failed-post.patch
 bundle-lower-iOS-GL-functions-before-creating-a-rend.patch
 bundle-expand-direct-OpenGL-ES-triangle-fans-into-in.patch
 bundle-preserve-OpenGL-ES-clip-and-window-depth-on-i.patch
+Scale-compile-pool-up-to-six-threads-on-8-core-hosts.patch
 test-preserve-alpha-reference-bits-without-enabling-.patch
 bundle-fail-disabled-viewport-transforms-before-subm.patch
 test-distinguish-the-supported-viewport-transform-fr.patch
