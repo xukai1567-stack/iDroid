@@ -286,6 +286,9 @@
     <string name="settings_mac_top_handle">Pestaña superior de accesos rápidos</string>
     <string name="settings_mac_top_handle_detail">Muestra en el centro de la barra de menús la pestaña que despliega la barra de accesos rápidos. Si ocultas esta pestaña y el botón flotante del teclado, tendrás que volver a activar uno en Ajustes para abrir el teclado en pantalla.</string>
     <string name="mac_bar_handle_desc">Abrir la barra de controles del Mac</string>
+    <string name="settings_mac_resolution">Resolución de pantalla</string>
+    <string name="settings_mac_resolution_auto_detail">Automática (%1$s)</string>
+    <string name="settings_mac_resolution_desktop_override">La define Escritorio en una computadora</string>
     <string name="settings_refresh">Frecuencia de actualización</string>
     <string name="settings_refresh_auto">Automática</string>
     <string name="settings_refresh_auto_detail">Automática: dibuja a la misma frecuencia que esta pantalla</string>
@@ -296,6 +299,7 @@
     <string name="settings_gpu_driver">Controlador de GPU</string>
     <string name="settings_gpu_driver_auto">Automático</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Sistema</string>
     <string name="settings_turnip_mode">Modo de GPU de Turnip</string>
     <string name="settings_turnip_detail">%1$s</string>
