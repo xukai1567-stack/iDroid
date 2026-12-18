@@ -148,6 +148,7 @@ bool is_open_receiver(int fd) { return fd >= 0 && fd == pending_receiver; }
 bool net_call(int n, const uint64_t* a, Sys* out);
 Sys dns4(const uint64_t* a);
 Sys resolve4(const uint64_t* a);
+bool local_dgram(int fd);
 bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* stage,
                             size_t stage_cap, size_t* out_len);
 int net_lo_closing(int fd);
@@ -2264,6 +2265,107 @@ int main() {
         if (dns_ok) unlink(tmp_dns.c_str());
         if (root_ok) rmdir(tmp_root.c_str());
         rmdir(tmp_base.c_str());
+      }
+    }
+
+    // Verify local_dgram bitset tracking across socketpair, dup, close/reuse, and unregistered fds.
+    {
+      trap::Sys sp = call(B_socketpair, {1, SOCK_DGRAM, 0, G(kData)});
+      check("socketpair(AF_UNIX, SOCK_DGRAM) succeeds", !sp.err);
+      if (!sp.err) {
+        int* fds = P<int>(kData);
+        int tx = fds[0], rx = fds[1];
+        int small = 4096;
+        timeval snd_to{0, 50000};
+        setsockopt(rx, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+        setsockopt(tx, SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+        setsockopt(tx, SOL_SOCKET, SO_SNDTIMEO, &snd_to, sizeof snd_to);
+        int dup_tx = dup(tx);
+        check("dup(AF_UNIX, SOCK_DGRAM) succeeds", dup_tx >= 0);
+        if (dup_tx >= 0) {
+          setsockopt(dup_tx, SOL_SOCKET, SO_SNDTIMEO, &snd_to, sizeof snd_to);
+          trap::necp_duplicated(tx, dup_tx);
+        }
+
+        // Fill receiver buffer via dup_tx; local_dgram(dup_tx) must translate EAGAIN to ENOBUFS.
+        memset(gmem + kData, 'x', 2048);
+        int err = 0;
+        for (int i = 0; i < 512; ++i) {
+          trap::Sys sr = call(B_sendto, {static_cast<uint64_t>(dup_tx >= 0 ? dup_tx : tx),
+                                         G(kData), 2048, 0, 0, 0});
+          if (sr.err) {
+            err = sr.err;
+            break;
+          }
+        }
+        check("AF_UNIX SOCK_DGRAM full receiver returns ENOBUFS via bitset",
+              err == darwin::err(ENOBUFS));
+
+        if (dup_tx >= 0) {
+          trap::net_fd_closed(dup_tx);
+          close(dup_tx);
+        }
+        trap::net_fd_closed(tx);
+        close(tx);
+        trap::net_fd_closed(rx);
+        close(rx);
+
+        // Reusing the exact same fd number for AF_INET SOCK_DGRAM must clear the local_dgram bit
+        // (verified by observing EAGAIN rather than ENOBUFS on a full send/recv or nonblocking send).
+        trap::Sys v4d = call(B_socket, {2, SOCK_DGRAM, 0});
+        check("reused AF_INET SOCK_DGRAM socket opens", !v4d.err);
+        if (!v4d.err) {
+          int ufd = static_cast<int>(v4d.v0);
+          int reused_fd = ufd;
+          if (ufd != tx && dup2(ufd, tx) == tx) {
+            trap::necp_duplicated(ufd, tx);
+            trap::net_fd_closed(ufd);
+            close(ufd);
+            reused_fd = tx;
+          }
+          check("reused tx fd has local_dgram == false",
+                reused_fd == tx && !trap::local_dgram(reused_fd));
+          sockaddr_in sin{};
+          sin.sin_family = AF_INET;
+          sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          if (bind(reused_fd, reinterpret_cast<sockaddr*>(&sin), sizeof sin) == 0) {
+            socklen_t slen = sizeof sin;
+            getsockname(reused_fd, reinterpret_cast<sockaddr*>(&sin), &slen);
+            gmem[kAddr] = 16;
+            gmem[kAddr + 1] = 2;
+            *P<uint16_t>(kAddr + 2) = sin.sin_port;
+            *P<uint32_t>(kAddr + 4) = sin.sin_addr.s_addr;
+            trap::Sys sr = call(B_sendto, {static_cast<uint64_t>(reused_fd), G(kData), 16, 0, G(kAddr), 16});
+            check("reused AF_INET SOCK_DGRAM sendto succeeds", !sr.err && sr.v0 == 16);
+          }
+          trap::net_fd_closed(reused_fd);
+          close(reused_fd);
+        }
+      }
+
+      // An unregistered AF_UNIX SOCK_DGRAM (e.g. from fileport::copy or host socketpair)
+      // must still probe and translate EAGAIN to ENOBUFS.
+      int native_pair[2] = {-1, -1};
+      if (socketpair(AF_UNIX, SOCK_DGRAM, 0, native_pair) == 0) {
+        int small = 4096;
+        timeval snd_to{0, 50000};
+        setsockopt(native_pair[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+        setsockopt(native_pair[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+        setsockopt(native_pair[0], SOL_SOCKET, SO_SNDTIMEO, &snd_to, sizeof snd_to);
+        memset(gmem + kData, 'y', 2048);
+        int err = 0;
+        for (int i = 0; i < 512; ++i) {
+          trap::Sys sr = call(B_sendto, {static_cast<uint64_t>(native_pair[0]),
+                                         G(kData), 2048, 0, 0, 0});
+          if (sr.err) {
+            err = sr.err;
+            break;
+          }
+        }
+        check("unregistered AF_UNIX SOCK_DGRAM falls back to probe and returns ENOBUFS",
+              err == darwin::err(ENOBUFS));
+        close(native_pair[0]);
+        close(native_pair[1]);
       }
     }
   }
