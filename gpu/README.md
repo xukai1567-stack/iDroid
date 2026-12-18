@@ -102,8 +102,8 @@ after an app restart, as do development boots. The display protocol and Vulkan d
 selection are unchanged.
 Remove both lines and restart the GPU host to return to the relay. No app data reset is needed.
 
-Where the package carries a bundled Mesa driver (`scripts/build-gpu.sh driver`: Turnip for the
-Adreno 6xx and 7xx or PanVK for ARM Mali's kbase, with libadrenotools' hooks and
+Where the package carries bundled Mesa drivers (`scripts/build-gpu.sh driver`: Turnip for the
+Adreno 6xx and 7xx and PanVK for ARM Mali's kbase, with libadrenotools' hooks and
 `libidroid_vulkan.so`, which `build-apk.sh` packs as native libraries), Settings offers
 **GPU Driver**: Auto, a bundled driver, or the system driver. On a first boot or after the
 package or system changes, Auto tries the device's own driver first; a usable system driver
@@ -116,12 +116,15 @@ on the package's library directory. `files/gpu-driver` keeps which driver the la
 a device with (and an optional third line, `adapt` or `small`, when the winning attempt used
 a reduced mode after a capability refusal), tried first at the next boot while the package
 and the system are the same (an update of either tries the device's own driver at the normal
-floor first again). The
-`driver` part needs Meson, Python's mako, packaging and pyyaml, flex, bison, glslangValidator
-and CMake; `TURNIP=FILE` takes a `libvulkan_freedreno.so` built elsewhere, with
+floor first again). The `driver` part builds Turnip from the pinned Mesa and PanVK from the
+pinned JimVulkan/mali-panvk tree. It needs Meson, Python's mako, packaging and pyyaml, flex,
+bison, glslangValidator and CMake; PanVK additionally needs Linux, Ninja, pkg-config, clang,
+LLVM, libclc and the SPIR-V LLVM translator of one major version, and SPIRV-Tools 2024.1 or
+newer. `TURNIP=FILE` takes a `libvulkan_freedreno.so` built elsewhere, with
 `TURNIP_NOTICES=FILE`, its notices (its Mesa, and the copyright notices and terms of what is
-built into it). `PANVK=FILE` takes a PanVK `libvulkan_panfrost.so` with `PANVK_NOTICES=FILE`
-([docs/gpu/mali-panvk.md](../docs/gpu/mali-panvk.md)).
+built into it); `PANVK=FILE` takes a `libvulkan_panfrost.so` with `PANVK_NOTICES=FILE`;
+`PANVK=none` leaves PanVK out (Turnip and the shim only), for hosts without PanVK's Linux
+toolchain ([docs/gpu/mali-panvk.md](../docs/gpu/mali-panvk.md)).
 
 Where the host does not start (no GPU the library takes, a package built without
 `build/gpu`), the device is not supported: the setup guide stops at its GPU step, and a
@@ -178,7 +181,7 @@ compute workgroup. A version number alone cannot establish compatibility.
 ## The development boot
 
 ```sh
-scripts/gpu-sources.sh          # work/src/reims-vgpu, work/src/metal2vulkan
+scripts/gpu-sources.sh          # work/src: the pinned GPU sources
 scripts/build-gpu.sh            # build/gpu: dist (the library), bundle, host
 scripts/build.sh                # ikernel
 scripts/build-apk.sh            # the app (its package carries the display's relay)
@@ -758,7 +761,8 @@ or the GNU LGPL version 3 or later, at the user's choice. The patches here are c
 them and carry their licenses. `gpu-host` includes reims-vgpu's wire and kext headers and
 links its library.
 
-Turnip is Mesa's, under the MIT license; libadrenotools and its linkernsbypass are Billy Laws',
-under the BSD 2-clause license. Neither is in this repository: `scripts/gpu-sources.sh` fetches
-them, and `scripts/build-apk.sh` adds their licenses to the package's notices
+Turnip is Mesa's, under the MIT license; PanVK is JimVulkan/mali-panvk's fork of Mesa under the
+MIT license, with AOSP gralloc headers under Apache-2.0; libadrenotools and its linkernsbypass
+are Billy Laws', under the BSD 2-clause license. None is in this repository: `scripts/gpu-sources.sh`
+fetches them, and `scripts/build-apk.sh` adds their licenses to the package's notices
 (`build/gpu/driver/LICENSES.txt`).

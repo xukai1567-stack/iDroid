@@ -47,7 +47,7 @@ To build the APK **with GPU hardware rendering**, fetch and build the GPU stack 
 `scripts/build-apk.sh` (details in [gpu/README.md](../gpu/README.md)):
 
 ```sh
-scripts/gpu-sources.sh      # clones & patches work/src/{reims-vgpu,metal2vulkan}
+scripts/gpu-sources.sh      # clones & patches the pinned GPU sources under work/src
 scripts/build-gpu.sh        # builds library, Metal bundle, and gpu-host -> build/gpu/
 scripts/build.sh
 scripts/build-audio.sh

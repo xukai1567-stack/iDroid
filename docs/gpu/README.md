@@ -22,9 +22,10 @@ drivers). For build instructions, architecture overview, and test commands, see
   Snapdragon 8 Gen 2 is below metal2vulkan's floor, how `gpu-host --driver` loads Turnip through
   libadrenotools, the optional calibrated timestamps, and the `TP_UBWC_FLAG_HINT` mismatch behind
   diamond-shaped black dots.
-- [ARM Mali through Mesa's PanVK](mali-panvk.md) — the selectable PanVK driver, Auto offering it
-  on Mali's kbase and falling back to it when the system driver does not take (or the user
-  chooses it), hidden device extensions, and the PanVK present wait ceiling.
+- [ARM Mali through Mesa's PanVK](mali-panvk.md) — the bundled PanVK driver built from
+  JimVulkan/mali-panvk, Auto offering it on Mali's kbase and falling back to it when the system
+  driver does not take (or the user chooses it), hidden device extensions, and the PanVK present
+  wait ceiling.
 - [Splitting a 64-bit integer on Adreno 840](adreno-integer-words.md) — how a Vulkan
   bitcast loses half of each word in a buffer copy and how to check the generated code.
 - [Stretched Photos thumbnails on the Adreno 750](adreno-narrow-unsigned-to-float.md) — the
