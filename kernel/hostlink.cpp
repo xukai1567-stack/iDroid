@@ -447,19 +447,22 @@ in_addr_t panel_bind_addr(const char** label) {
 }
 
 // The TCP listener on --panel-port (or, + 1, the speaker's), or -1.
-int listen_tcp(int port, int backlog, const char* name) {
-  int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-  int one = 1;
-  setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+int listen_tcp(int port, int backlog, const char* name, bool retry = false) {
   const char* bind_label = "127.0.0.1";
   sockaddr_in sa{};
   sa.sin_family = AF_INET;
   sa.sin_port = htons(static_cast<uint16_t>(port));
   sa.sin_addr.s_addr = panel_bind_addr(&bind_label);
+  int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  int one = 1;
+  if (ls >= 0) setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, backlog) != 0) {
     // Another process has the port (a second framebuffer client), or no network.
-    logf("ikernel: %s link: cannot listen on %s:%d: errno %d", name, bind_label, port, errno);
+    const int error = errno;
+    if (!retry || error != EADDRINUSE)
+      logf("ikernel: %s link: cannot listen on %s:%d: errno %d", name, bind_label, port, error);
     if (ls >= 0) close(ls);
+    errno = error;
     return -1;
   }
   logf("ikernel: %s link on %s:%d", name, bind_label, port);
@@ -955,7 +958,14 @@ void* audio_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
   const int ls_unix = g_audio_socket ? listen_unix(g_audio_socket, "audio") : -1;
   if (ls_unix >= 0) logf("ikernel: audio link on %s", g_audio_socket);
-  const int ls_tcp = g_port > 0 ? listen_tcp(g_port + 1, 1, "audio") : -1;
+  // A previous speaker may still own the optional TCP port when its replacement opens.
+  int ls_tcp = -1;
+  uint64_t retry_at = 0;
+  auto start_tcp = [&] {
+    ls_tcp = listen_tcp(g_port + 1, 1, "audio", retry_at != 0);
+    retry_at = ls_tcp < 0 && errno == EADDRINUSE ? now_ms() + 500 : 0;
+  };
+  if (g_port > 0) start_tcp();
   uint32_t format[4] = {};      // the driver's first record; format[0] == 0: not seen yet
   size_t may_lag = 0;           // bytes a client may be behind before it loses cycles (200 ms)
   int client = -1;
@@ -985,11 +995,21 @@ void* audio_main(void* arg) {
         break;
       }
     }
+    // Keep serving the private socket and consuming guest records and EOF while busy.
+    int timeout = -1;
+    if (retry_at) {
+      const uint64_t now = now_ms();
+      if (now >= retry_at) {
+        start_tcp();
+        continue;
+      }
+      timeout = static_cast<int>(retry_at - now);
+    }
     pollfd fds[4] = {{in, POLLIN, 0},
                      {ls_unix, POLLIN, 0},
                      {ls_tcp, POLLIN, 0},
                      {client, static_cast<short>(POLLIN | (out.empty() ? 0 : POLLOUT)), 0}};
-    if (poll(fds, 4, -1) < 0) {
+    if (poll(fds, 4, timeout) < 0) {
       if (errno == EINTR) continue;
       break;
     }
