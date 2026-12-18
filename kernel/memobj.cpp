@@ -1278,15 +1278,52 @@ bool host_region(uint64_t at, Region* out) {
     pid_t pid = 0;
     int single_probes = 0;
     std::vector<Region> regs;
+    // The ranges changed since regs were read, up to gen (bump_maps_gen(lo, hi)).
+    std::vector<std::pair<uint64_t, uint64_t>> changed;
   };
   thread_local MapsSnap snap;
+  // Catches the snapshot up with the changes since its generation: false where one is unknown
+  // (no range, or its slot taken again by a later change).
+  auto catch_up = [](MapsSnap& s, uint64_t to) {
+    constexpr size_t kMaxChanged = 32;
+    if (to - s.gen > kMapsChanges) return false;
+    for (uint64_t g = s.gen + 1; g <= to; ++g) {
+      const MapsChange& c = g_maps_changes[g % kMapsChanges];
+      const uint64_t before = c.gen.load(std::memory_order_acquire);
+      const uint64_t lo = c.lo.load(std::memory_order_relaxed);
+      const uint64_t hi = c.hi.load(std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (before != g || c.gen.load(std::memory_order_relaxed) != g) return false;
+      if (lo == 0 && hi == UINT64_MAX) return false;
+      if (s.changed.size() == kMaxChanged) {
+        // Too many to keep apart: the two nearest become one range over both, which can only
+        // send more queries to the host's map, never fewer.
+        std::sort(s.changed.begin(), s.changed.end());
+        auto gap = [&](size_t i) {
+          const uint64_t end = s.changed[i].second, next = s.changed[i + 1].first;
+          return next > end ? next - end : 0;
+        };
+        size_t best = 0;
+        for (size_t i = 1; i + 1 < s.changed.size(); ++i)
+          if (gap(i) < gap(best)) best = i;
+        s.changed[best].second = std::max(s.changed[best].second, s.changed[best + 1].second);
+        s.changed.erase(s.changed.begin() + static_cast<long>(best) + 1);
+      }
+      s.changed.emplace_back(lo, hi);
+    }
+    s.gen = to;
+    return true;
+  };
 
   const uint64_t glo = vm::kGuestLo;
   const uint64_t ghi = vm::guest_hi();
   const uint64_t gen = g_maps_gen.load(std::memory_order_acquire);
   const pid_t pid = getpid();
 
+  if (snap.gen != 0 && snap.gen != gen && snap.pid == pid && snap.ghi == ghi && !catch_up(snap, gen))
+    snap.gen = 0;
   if (snap.gen != gen || snap.pid != pid || snap.ghi != ghi) {
+    snap.changed.clear();
     const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     if (procmap_query_enabled().load(std::memory_order_relaxed)) {
@@ -1322,6 +1359,18 @@ bool host_region(uint64_t at, Region* out) {
 
   auto it = std::upper_bound(snap.regs.begin(), snap.regs.end(), at,
                              [](uint64_t addr, const Region& r) { return addr < r.hi; });
+  // The answer stands unless a change since the read met it, or the gap before it (touching
+  // counts: the host joins a new mapping with a neighbour of the same kind). Where one did, the
+  // map is read again, which leaves no changes to meet.
+  if (!snap.changed.empty()) {
+    const uint64_t lo = it == snap.regs.end() ? at : std::min(at, it->lo);
+    const uint64_t hi = it == snap.regs.end() ? ghi : it->hi;
+    for (const auto& c : snap.changed)
+      if (c.first <= hi && c.second >= lo) {
+        snap.gen = 0;
+        return host_region(at, out);
+      }
+  }
   if (it == snap.regs.end()) return false;
   *out = {it->lo, it->hi, it->offset, logical_prot(it->lo, it->prot), it->shared, it->dev, it->inode};
   return true;
@@ -1504,7 +1553,7 @@ void forget_region(uint64_t addr, uint64_t len) { g_regions.forget(addr, addr + 
 
 void on_unmap(uint64_t addr, uint64_t len) {
   if (!len) return;
-  bump_maps_gen();
+  bump_maps_gen(addr, addr + len);
   g_regions.forget(addr, addr + len);
   isa_compat::forget(addr, len);
   uint64_t u0 = addr, u1 = addr + len;
@@ -2211,7 +2260,7 @@ int map_entry(uint64_t index, uint64_t* addr_io, uint64_t size, uint64_t mask, u
   close(fd);
   if (prot & PROT_EXEC)
     __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
-  bump_maps_gen();
+  bump_maps_gen(addr, addr + len);
   *addr_io = addr;
   ILOG(kVm, "map memory entry %llu (file %d+%#llx) at %#llx+%#llx", (unsigned long long)index, file_id,
        (unsigned long long)file_off, (unsigned long long)addr, (unsigned long long)len);

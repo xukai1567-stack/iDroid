@@ -358,7 +358,7 @@ void release(uint64_t addr, uint64_t len) {
   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   mark(addr, len, false);
-  memobj::bump_maps_gen();
+  memobj::bump_maps_gen(addr, addr + len);
 }
 
 bool is_heap_tag(uint32_t tag) {
@@ -411,7 +411,7 @@ int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, in
     return 3;
   }
   mark(addr, len, true);
-  memobj::bump_maps_gen();
+  memobj::bump_maps_gen(addr, addr + len);
   *addr_io = addr;
   ILOG(kVm, "vm_map anon %#llx+%#llx flags %#x prot %d", (unsigned long long)addr,
        (unsigned long long)len, flags, prot);

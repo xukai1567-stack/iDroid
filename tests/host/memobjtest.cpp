@@ -119,7 +119,7 @@ int map_anon(uint64_t* addr, uint64_t len, uint64_t, uint32_t flags, int prot) {
   void* r = mmap(reinterpret_cast<void*>(*addr), round_up(len), prot,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (r == MAP_FAILED) return 3;
-  memobj::bump_maps_gen();
+  memobj::bump_maps_gen(*addr, *addr + round_up(len));
   return 0;
 }
 void mark(uint64_t, uint64_t, bool) {}
@@ -129,7 +129,7 @@ void release(uint64_t addr, uint64_t len) {
   memobj::on_unmap(addr, len);
   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-  memobj::bump_maps_gen();
+  memobj::bump_maps_gen(addr, addr + len);
 }
 bool share_at(uint64_t, uint64_t, uint64_t) { return false; }
 bool write_held(uint64_t) { return false; }
@@ -366,6 +366,66 @@ int main() {
     vm::release(at, 2 * len);
     memobj::Region r{};
     check(!memobj::region(at, &r) || r.lo >= at + 2 * len, "nothing is there once it is unmapped");
+  }
+
+  // 0b. Changes that say where they are: a thread's copy of the host's map keeps answering for
+  // the rest, and the map is read again where a change since met the answer or touched it.
+  {
+    // The host's own per-address lookup would answer these without the copy.
+    const bool saved_query = memobj::procmap_query_enabled().load(std::memory_order_relaxed);
+    memobj::procmap_query_enabled().store(false, std::memory_order_relaxed);
+    const uint64_t a = 0x420000000ull, len = 4 * vm::kPage, far = a + (64ull << 20);
+    constexpr int kRw = PROT_READ | PROT_WRITE;
+    const auto map_at = [](uint64_t at, uint64_t n, int prot, bool ranged) {
+      if (mmap(reinterpret_cast<void*>(at), n, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+        fatal("mmap %#llx failed", (unsigned long long)at);
+      if (ranged)
+        memobj::bump_maps_gen(at, at + n);
+      else
+        memobj::bump_maps_gen();
+    };
+    memobj::Region r{};
+    map_at(a, len, kRw, true);
+    check(memobj::region(a, &r) && r.lo == a && r.hi == a + len && r.prot == kRw, "a new mapping");
+    map_at(far, len, PROT_READ, true);
+    check(memobj::region(a, &r) && r.lo == a && r.hi == a + len && r.prot == kRw,
+          "a change elsewhere leaves the answer");
+    check(memobj::region(far, &r) && r.lo == far && r.hi == far + len && r.prot == PROT_READ,
+          "where it changed, the map is read again");
+    map_at(a + len, len, kRw, true);  // which the host joins with the first
+    check(memobj::region(a, &r) && r.lo == a && r.hi == a + 2 * len, "a change touching the answer is met");
+    vm::release(a + len, len);
+    check(memobj::region(a, &r) && r.lo == a && r.hi == a + len, "an unmapping is met");
+    map_at(far, len, kRw, false);
+    check(memobj::region(far, &r) && r.lo == far && r.prot == kRw, "a change with no range reads the map again");
+    check(memobj::region(a, &r) && r.lo == a && r.hi == a + len, "and answers the rest from it");
+    // More changes since the read than are kept apart, then more than are kept at all.
+    for (uint64_t i = 0; i < 40; ++i) map_at(far + 2 * len + 2 * i * vm::kPage, vm::kPage, PROT_READ, true);
+    check(memobj::region(a, &r) && r.lo == a && r.hi == a + len, "many changes elsewhere");
+    check(memobj::region(far + 2 * len + 2 * 7 * vm::kPage, &r) && r.lo == far + 2 * len + 2 * 7 * vm::kPage &&
+              r.hi == r.lo + vm::kPage && r.prot == PROT_READ,
+          "one of many changes, read again");
+    for (uint64_t i = 0; i < memobj::kMapsChanges + 3; ++i) memobj::bump_maps_gen(far, far + vm::kPage);
+    map_at(a + 2 * len, len, PROT_READ, true);
+    check(memobj::region(a + len, &r) && r.lo == a + 2 * len && r.prot == PROT_READ,
+          "more changes than are kept: the map is read again");
+    // A writer paused while its slot comes round again: the later change there goes unrecorded
+    // and is still met, even once the paused one records its own.
+    {
+      const uint64_t g = memobj::g_maps_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+      memobj::MapsChange* held = memobj::claim_maps_change(g);
+      check(held != nullptr, "a writer holds its slot");
+      for (uint64_t i = 0; i + 1 < memobj::kMapsChanges; ++i) memobj::bump_maps_gen(far, far + vm::kPage);
+      check(memobj::region(a, &r) && r.lo == a && r.prot == kRw, "read while the slot is held");
+      if (mprotect(reinterpret_cast<void*>(a), len, PROT_READ) != 0) fatal("mprotect failed");
+      memobj::bump_maps_gen(a, a + len);  // the same slot as the paused writer's
+      if (held) memobj::publish_maps_change(held, g, far, far + vm::kPage);
+      check(memobj::region(a, &r) && r.lo == a && r.prot == PROT_READ, "the change behind a held slot is met");
+    }
+    vm::release(a, 3 * len);
+    vm::release(far, 2 * len + 80 * vm::kPage);
+    check(!memobj::region(a, &r) || r.lo >= a + 3 * len, "all of it unmapped");
+    memobj::procmap_query_enabled().store(saved_query, std::memory_order_relaxed);
   }
 
   // 1. Prefix partial deallocation: unmap page 0 of [0..4), keep pages [1..4).

@@ -1249,7 +1249,7 @@ Sys do_mmap(const uint64_t* a) {
     }
   }
   vm::mark(addr, len, true);
-  memobj::bump_maps_gen();
+  memobj::bump_maps_gen(addr, addr + len);
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,
        (unsigned long long)len, prot, flags, fd, (unsigned long long)off);
   return Sys::ok(addr);
